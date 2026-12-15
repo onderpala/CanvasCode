@@ -1,0 +1,201 @@
+import { monaco } from '../monaco/setup'
+
+/**
+ * Cached bitmap snapshots for the mid-zoom tier.
+ *
+ * Previously the preview tier injected `monaco.editor.colorize` HTML into the
+ * DOM — ~200 spans per node, ~8k elements across 40 nodes, all rasterised by
+ * CSS transforms while zooming. Instead we parse that same colourised HTML
+ * once, paint it into a 1× 2D-canvas snapshot (backing store = CSS pixels, no
+ * DPR oversampling), and cache it per path@version. Nodes show a single
+ * `<canvas>` and blit the snapshot; the twin node shares the same bitmap.
+ *
+ * Colours come from the active Monaco theme's `.mtkN` classes, resolved once
+ * through a hidden probe span — the same tokenizer and theme as the live
+ * editor, so preview and live colours still match.
+ */
+
+/** A preview body is 294 px tall at 11 px / 1.45 ≈ 18 visible lines. */
+const PREVIEW_LINES = 24
+const MAX_SNAPSHOTS = 64
+
+const FONT = '11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+const LINE_HEIGHT = 11 * 1.45
+const PAD_X = 8
+const PAD_Y = 6
+
+interface SnapshotEntry {
+  canvas: HTMLCanvasElement
+  width: number
+  height: number
+}
+
+interface TokenStyle {
+  color: string
+  italic: boolean
+  bold: boolean
+}
+
+interface Run {
+  text: string
+  style: TokenStyle
+}
+
+const DEFAULT_STYLE: TokenStyle = { color: 'rgb(212, 212, 212)', italic: false, bold: false }
+
+const snapshots = new Map<string, SnapshotEntry>()
+const inflight = new Map<string, Promise<HTMLCanvasElement>>()
+const tokenStyles = new Map<string, TokenStyle>()
+let probe: HTMLSpanElement | null = null
+/** Bumped on clear so an in-flight render from before a Reset cannot repopulate the cache. */
+let epoch = 0
+
+function snapshotKey(path: string, version: number, width: number, height: number): string {
+  return `${path}@${version}@${width}x${height}`
+}
+
+function resolveTokenStyle(className: string): TokenStyle {
+  if (!className) return DEFAULT_STYLE
+  const cached = tokenStyles.get(className)
+  if (cached) return cached
+
+  if (!probe) {
+    probe = document.createElement('span')
+    probe.style.cssText =
+      'position:absolute;left:-9999px;top:-9999px;visibility:hidden;pointer-events:none;'
+    document.body.appendChild(probe)
+  }
+  probe.className = className
+  const cs = getComputedStyle(probe)
+  const style: TokenStyle = {
+    color: cs.color || DEFAULT_STYLE.color,
+    italic: cs.fontStyle === 'italic' || cs.fontStyle === 'oblique',
+    bold: Number(cs.fontWeight) >= 600,
+  }
+  tokenStyles.set(className, style)
+  return style
+}
+
+/** Parse colorize's `<span><span class="mtkN">…</span>…</span><br>` HTML into styled runs. */
+function htmlToRuns(html: string): Run[][] {
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  const lines: Run[][] = []
+
+  for (const node of [...doc.body.childNodes]) {
+    if (node.nodeType !== Node.ELEMENT_NODE) continue
+    const el = node as Element
+    if (el.tagName !== 'SPAN') continue // BR separators are skipped
+
+    const line: Run[] = []
+    for (const child of [...el.childNodes]) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        const text = child.textContent ?? ''
+        if (text) line.push({ text, style: DEFAULT_STYLE })
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        const tok = child as Element
+        const text = tok.textContent ?? ''
+        if (text) line.push({ text, style: resolveTokenStyle(tok.className) })
+      }
+    }
+    lines.push(line)
+    if (lines.length >= PREVIEW_LINES) break
+  }
+
+  return lines
+}
+
+async function buildSnapshot(
+  model: monaco.editor.ITextModel,
+  width: number,
+  height: number,
+): Promise<HTMLCanvasElement> {
+  const source = model.getValueInRange({
+    startLineNumber: 1,
+    startColumn: 1,
+    endLineNumber: Math.min(PREVIEW_LINES, model.getLineCount()),
+    endColumn: Number.MAX_SAFE_INTEGER,
+  })
+  const html = await monaco.editor.colorize(source, model.getLanguageId(), { tabSize: 2 })
+  const lines = htmlToRuns(html)
+
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.floor(width))
+  canvas.height = Math.max(1, Math.floor(height))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return canvas
+
+  ctx.textBaseline = 'middle'
+  const maxLines = Math.min(lines.length, Math.ceil(height / LINE_HEIGHT))
+  for (let i = 0; i < maxLines; i++) {
+    let x = PAD_X
+    const y = PAD_Y + i * LINE_HEIGHT + LINE_HEIGHT / 2
+    for (const run of lines[i]) {
+      // Monaco emits &nbsp; for spaces so CSS doesn't collapse them.
+      const text = run.text.replace(/ /g, ' ')
+      ctx.fillStyle = run.style.color
+      ctx.font = `${run.style.italic ? 'italic ' : ''}${run.style.bold ? '600 ' : ''}${FONT}`
+      ctx.fillText(text, x, y)
+      x += ctx.measureText(text).width
+      if (x > width) break // the rest is clipped by the canvas anyway
+    }
+  }
+  return canvas
+}
+
+/** Synchronous cache lookup, so a re-mounted preview can paint on its first render. */
+export function peekPreviewSnapshot(
+  path: string,
+  model: monaco.editor.ITextModel,
+  width: number,
+  height: number,
+): HTMLCanvasElement | null {
+  const hit = snapshots.get(snapshotKey(path, model.getVersionId(), width, height))
+  return hit?.canvas ?? null
+}
+
+/**
+ * Bitmap snapshot for the first PREVIEW_LINES of `model`, de-duplicated per
+ * path@version@size. Concurrent callers (twin node, re-render while in flight)
+ * share one render and the same promise.
+ */
+export function getPreviewSnapshot(
+  path: string,
+  model: monaco.editor.ITextModel,
+  width: number,
+  height: number,
+): Promise<HTMLCanvasElement> {
+  const key = snapshotKey(path, model.getVersionId(), width, height)
+  const hit = snapshots.get(key)
+  if (hit) return Promise.resolve(hit.canvas)
+
+  const running = inflight.get(key)
+  if (running) return running
+
+  const requestEpoch = epoch
+  let request: Promise<HTMLCanvasElement>
+  request = buildSnapshot(model, width, height)
+    .then((canvas) => {
+      if (requestEpoch === epoch) {
+        snapshots.set(key, { canvas, width, height })
+        if (snapshots.size > MAX_SNAPSHOTS) {
+          const oldest = snapshots.keys().next().value
+          if (oldest !== undefined) snapshots.delete(oldest)
+        }
+      }
+      return canvas
+    })
+    .finally(() => {
+      if (inflight.get(key) === request) inflight.delete(key)
+    })
+
+  inflight.set(key, request)
+  return request
+}
+
+/** Drop all cached bitmaps — call when models are reset, since version ids restart at 1. */
+export function clearPreviewSnapshots(): void {
+  epoch++
+  snapshots.clear()
+  inflight.clear()
+  tokenStyles.clear()
+}

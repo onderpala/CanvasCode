@@ -1,0 +1,61 @@
+import { useEffect } from 'react'
+
+const SHORTCUTS: Array<[string, string]> = [
+  ['Ctrl/Cmd + O', 'Open folder'],
+  ['Ctrl/Cmd + Shift + R', 'Reset board'],
+  ['Ctrl/Cmd + B', 'Toggle Explorer'],
+  ['Ctrl/Cmd + J', 'Toggle AI Chat'],
+  ['Ctrl/Cmd + Shift + P', 'Toggle Plugins panel'],
+  ['Ctrl/Cmd + Shift + L', 'Toggle light / dark theme'],
+  ['1 / 2 / 3', 'Switch mode: Naive / Counter-scale / Overlay'],
+  ['F', 'Fit view'],
+  ['Ctrl/Cmd + = / −', 'Zoom in / out'],
+  ['Ctrl/Cmd + 0', 'Reset zoom to 100%'],
+  ['?', 'Show this dialog'],
+]
+
+export function ShortcutsModal({ onClose }: { onClose: () => void }) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+
+  return (
+    <div className="modal-backdrop" onPointerDown={onClose}>
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Keyboard shortcuts"
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <div className="modal__head">
+          <h2>Keyboard shortcuts</h2>
+          <button type="button" className="modal__close" aria-label="Close" onClick={onClose}>
+            ×
+          </button>
+        </div>
+        <table className="shortcuts">
+          <tbody>
+            {SHORTCUTS.map(([keys, label]) => (
+              <tr key={keys}>
+                <td>
+                  <kbd>{keys}</kbd>
+                </td>
+                <td>{label}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="modal__note">
+          Shortcuts are ignored while typing in a text field or a live editor. The same actions
+          are available from the application menu and the native Electron menu. Select a file
+          window on the canvas to reveal its resize handles.
+        </p>
+      </div>
+    </div>
+  )
+}

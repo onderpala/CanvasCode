@@ -1,0 +1,281 @@
+import {
+  memo,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react'
+import { Handle, NodeResizer, Position, type NodeProps, type Node } from '@xyflow/react'
+import { useApp, selectTier } from '../store'
+import { editorPool, newOwnerKey } from './editorPool'
+import { getModel } from './models'
+import { getPreviewSnapshot, peekPreviewSnapshot } from './colorize'
+import { languageColor } from './languages'
+import { scheduleCanvasWork, type WorkHandle } from './workQueue'
+import { NodeActionsContext } from './nodeActions'
+import { applyMonacoTheme } from '../monaco/theme'
+
+export type FileNodeData = {
+  path: string
+  name: string
+  language: string
+  content: string
+  width: number
+  height: number
+}
+
+export type FileNodeType = Node<FileNodeData, 'file'>
+
+const HEADER_HEIGHT = 26
+
+function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeType>) {
+  const tier = useApp(selectTier(id))
+  const mode = useApp((s) => s.mode)
+  // Only live nodes in counter mode care about settledZoom; preview/block nodes
+  // select a constant 1 so a gesture settling does not re-render all 43 nodes.
+  const liveSettledZoom = useApp((s) =>
+    tier === 'live' && s.mode === 'counter' ? s.settledZoom : 1,
+  )
+  const settledZoom = mode === 'counter' ? liveSettledZoom : 1
+  const baseFontSize = useApp((s) => s.baseFontSize)
+  const { setNodeSize } = useContext(NodeActionsContext)
+
+  const hostRef = useRef<HTMLDivElement | null>(null)
+  const workRef = useRef<WorkHandle | null>(null)
+  // Unique per mounted component, not per node id — see newOwnerKey.
+  const [owner] = useState(() => newOwnerKey('node', id))
+  const accentsOn = useApp((s) => !!s.plugins['language-accents'])
+  const lineMetrics = useApp((s) => !!s.plugins['line-metrics'])
+
+  // NodeResizer updates node.width/height live during a drag; committed sizes
+  // live in data.width/height and drive snapshot/raster dimensions.
+  // React Flow reports 0 before the first measurement; fall back to data size.
+  const nodeWidth = typeof width === 'number' && width > 0 ? width : data.width
+  const nodeHeight = typeof height === 'number' && height > 0 ? height : data.height
+  const bodyWidth = nodeWidth
+  const bodyHeight = Math.max(1, nodeHeight - HEADER_HEIGHT)
+  const accent = accentsOn ? languageColor(data.language) : '#64748b'
+  const lineCount = useMemo(
+    () => (data.content.length === 0 ? 1 : data.content.split('\n').length),
+    [data.content],
+  )
+
+  // The editor lives in the node only in `naive` and `counter` modes; in
+  // `overlay` mode OverlayLayer owns it and the node just reserves the space.
+  const hostsEditor = tier === 'live' && mode !== 'overlay'
+
+  // In `counter` mode we lay Monaco out at settledZoom-scaled dimensions and
+  // scale the wrapper back down by the same factor. Net transform on the
+  // editor's box is exactly 1, so glyphs rasterise at their true size *and*
+  // getBoundingClientRect matches Monaco's own layout — which keeps
+  // click-to-position and text selection accurate.
+  const compensation = mode === 'counter' ? Math.max(settledZoom, 0.05) : 1
+  const innerWidth = bodyWidth * compensation
+  const innerHeight = bodyHeight * compensation
+  const fontSize = Math.max(2, Math.round(baseFontSize * compensation))
+
+  useLayoutEffect(() => {
+    workRef.current?.cancel()
+    workRef.current = null
+    if (!hostsEditor) {
+      editorPool.release(owner)
+      return
+    }
+    const host = hostRef.current
+    if (!host) return
+
+    const model = getModel(data.path, data.content, data.language)
+    // Spreading editor attach/layout across idle slices avoids a ~60 ms frame
+    // when six nodes become live together or when settledZoom changes.
+    workRef.current = scheduleCanvasWork(() => {
+      workRef.current = null
+      const editor = editorPool.acquire(owner, host, model, fontSize)
+      if (editor) editorPool.layout(owner, innerWidth, innerHeight)
+    })
+    // `data` (object identity) is a dependency so a Reset — which disposes all
+    // models and hands over fresh node data with identical path/content — still
+    // re-runs this effect and re-acquires an editor with the new model.
+    return () => {
+      workRef.current?.cancel()
+      workRef.current = null
+    }
+  }, [hostsEditor, owner, data, fontSize, innerWidth, innerHeight])
+
+  useEffect(() => () => editorPool.release(owner), [owner])
+
+  const rootStyle = {
+    width: nodeWidth,
+    height: nodeHeight,
+    borderColor: selected ? accent : undefined,
+    '--node-accent': accent,
+  } as CSSProperties
+
+  return (
+    <div
+      className={`file-node tier-${tier}${selected ? ' selected' : ''}`}
+      style={rootStyle}
+    >
+      <NodeResizer
+        isVisible={selected}
+        minWidth={260}
+        minHeight={160}
+        lineClassName="file-node__resize-line"
+        handleClassName="file-node__resize-handle"
+        onResizeEnd={(_event, params) =>
+          setNodeSize(id, Math.round(params.width), Math.round(params.height))
+        }
+      />
+      <Handle type="target" position={Position.Left} />
+      <div className="file-node__header" style={{ height: HEADER_HEIGHT }}>
+        <span className="file-node__dot" style={{ background: accent }} />
+        <span className="file-node__name">{data.name}</span>
+        {lineMetrics && (
+          <span className="file-node__metrics" title="Lines · characters">
+            {lineCount} ln · {formatCount(data.content.length)} ch
+          </span>
+        )}
+        <span className="file-node__tier">{tier}</span>
+      </div>
+
+      <div className="file-node__body" style={{ height: bodyHeight }}>
+        {tier === 'block' && <BlockTier accent={accent} data={data} />}
+        {tier === 'preview' && <PreviewTier data={data} />}
+        {tier === 'live' &&
+          (mode === 'overlay' ? (
+            <div className="file-node__overlay-slot">editor in overlay layer</div>
+          ) : (
+            <div
+              ref={hostRef}
+              className="file-node__editor-host"
+              style={{
+                width: innerWidth,
+                height: innerHeight,
+                transform: compensation === 1 ? undefined : `scale(${1 / compensation})`,
+                transformOrigin: 'top left',
+              }}
+            />
+          ))}
+      </div>
+      <Handle type="source" position={Position.Right} />
+    </div>
+  )
+}
+
+/** Cheapest tier: no text at all, just enough shape to navigate by. */
+function BlockTier({ accent, data }: { accent: string; data: FileNodeData }) {
+  const lines = Math.min(40, Math.max(6, Math.round(data.content.length / 90)))
+  return (
+    <div className="tier-block__inner">
+      {Array.from({ length: lines }, (_, i) => (
+        <div
+          key={i}
+          className="tier-block__line"
+          style={{
+            width: `${28 + ((i * 37) % 62)}%`,
+            background: accent,
+            opacity: 0.18 + ((i % 5) * 0.04),
+          }}
+        />
+      ))}
+    </div>
+  )
+}
+
+/**
+ * Mid tier: real syntax colours as a cached 2D-canvas bitmap snapshot.
+ * One `<canvas>` per node instead of ~200 token spans; the same tokenizer and
+ * theme produce the colours, and the twin node shares the cached bitmap.
+ */
+function PreviewTier({ data }: { data: FileNodeData }) {
+  const theme = useApp((s) => s.theme)
+  const model = useMemo(
+    () => getModel(data.path, data.content, data.language),
+    [data],
+  )
+  // Snapshot dimensions come from committed data, not live resize dimensions:
+  // during a drag the canvas stretches via CSS, then a new bitmap is built for
+  // the final size on resize end.
+  const snapW = Math.max(1, Math.floor(data.width))
+  const snapH = Math.max(1, Math.floor(data.height - HEADER_HEIGHT))
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const [entry, setEntry] = useState(() => ({
+    model,
+    theme,
+    w: snapW,
+    h: snapH,
+    canvas: peekPreviewSnapshot(data.path, model, snapW, snapH),
+  }))
+  const valid =
+    entry.model === model && entry.theme === theme && entry.w === snapW && entry.h === snapH
+  const snapshot = valid ? entry.canvas : null
+
+  useEffect(() => {
+    let cancelled = false
+    let timer: number | undefined
+
+    // Ensure Monaco's theme (and the preview colour cache) matches the current
+    // theme before reading or building a snapshot.
+    applyMonacoTheme(theme)
+
+    const commit = (canvas: HTMLCanvasElement | null) => {
+      if (!cancelled) setEntry({ model, theme, w: snapW, h: snapH, canvas })
+    }
+    const load = () => {
+      void getPreviewSnapshot(data.path, model, snapW, snapH).then(
+        (canvas) => commit(canvas),
+        () => {
+          /* tokenizer failure — keep showing the previous snapshot */
+        },
+      )
+    }
+
+    const initial = peekPreviewSnapshot(data.path, model, snapW, snapH)
+    if (initial) {
+      commit(initial)
+    } else {
+      load()
+    }
+
+    // Live edits (typing in the twin node) re-rasterise after a short pause
+    // so we don't rebuild the bitmap on every keystroke.
+    const sub = model.onDidChangeContent(() => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(load, 120)
+    })
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+      sub.dispose()
+    }
+  }, [data.path, model, snapW, snapH, theme])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || !snapshot) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(snapshot, 0, 0)
+  }, [snapshot, snapW, snapH])
+
+  if (!snapshot) return <div className="tier-preview__pending" />
+  return (
+    <canvas
+      ref={canvasRef}
+      className="tier-preview__canvas"
+      width={snapW}
+      height={snapH}
+      aria-hidden="true"
+    />
+  )
+}
+
+function formatCount(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
+}
+
+export const FileNode = memo(FileNodeImpl)

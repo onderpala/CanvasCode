@@ -1,0 +1,190 @@
+import { monaco } from '../monaco/setup'
+import { useApp } from '../store'
+
+/**
+ * A fixed pool of Monaco editor instances, rotated between canvas nodes.
+ *
+ * Constructing an editor is the expensive part (DOM, view zones, listeners);
+ * swapping which model it displays is cheap. So we build at most `max` editors
+ * for the lifetime of the app and move them between nodes as the viewport
+ * changes, rather than mounting one per visible file.
+ */
+
+interface Slot {
+  editor: monaco.editor.IStandaloneCodeEditor
+  dom: HTMLDivElement
+  owner: string | null
+  lastUsed: number
+}
+
+let ownerSeq = 0
+
+/**
+ * Owner keys identify one mounted component instance, not a node id. After a
+ * Reset / Open folder the new node reuses the same id as the old one; if the
+ * owner were just the id, the old component's unmount cleanup could run after
+ * the new component acquired its slot and release it out from under it.
+ */
+export function newOwnerKey(kind: 'node' | 'overlay', id: string): string {
+  return `${kind}:${id}#${++ownerSeq}`
+}
+
+const BASE_OPTIONS: monaco.editor.IStandaloneEditorConstructionOptions = {
+  automaticLayout: false,
+  minimap: { enabled: false },
+  scrollBeyondLastLine: false,
+  renderLineHighlight: 'none',
+  overviewRulerLanes: 0,
+  hideCursorInOverviewRuler: true,
+  scrollbar: { verticalScrollbarSize: 8, horizontalScrollbarSize: 8 },
+  lineNumbersMinChars: 3,
+  folding: false,
+  glyphMargin: false,
+  contextmenu: false,
+  fixedOverflowWidgets: true,
+}
+
+class EditorPool {
+  private slots: Slot[] = []
+  private max = 6
+  private tick = 0
+
+  setMax(max: number): void {
+    this.max = Math.max(1, max)
+    this.trim()
+    this.report()
+  }
+
+  /** Build one idle editor ahead of time so crossing the live threshold skips Monaco create cost. */
+  prewarmOne(): boolean {
+    if (this.slots.length >= this.max) return false
+    this.create()
+    this.report()
+    return true
+  }
+
+  get slotCount(): number {
+    return this.slots.length
+  }
+
+  get liveCount(): number {
+    return this.slots.filter((s) => s.owner !== null).length
+  }
+
+  /** Every editor currently assigned to a node — used by the hit-test check. */
+  owned(): Array<{ owner: string; editor: monaco.editor.IStandaloneCodeEditor }> {
+    const out: Array<{ owner: string; editor: monaco.editor.IStandaloneCodeEditor }> = []
+    for (const slot of this.slots) {
+      if (slot.owner !== null) out.push({ owner: slot.owner, editor: slot.editor })
+    }
+    return out
+  }
+
+  /**
+   * Give `owner` an editor showing `model`, mounted inside `host`.
+   * Returns the editor, or null if the pool is full of higher-priority owners.
+   */
+  acquire(
+    owner: string,
+    host: HTMLElement,
+    model: monaco.editor.ITextModel,
+    fontSize: number,
+  ): monaco.editor.IStandaloneCodeEditor | null {
+    const slot = this.slotFor(owner)
+    if (!slot) return null
+
+    slot.owner = owner
+    slot.lastUsed = ++this.tick
+
+    if (slot.dom.parentElement !== host) {
+      host.appendChild(slot.dom)
+    }
+    if (slot.editor.getModel() !== model) {
+      slot.editor.setModel(model)
+    }
+    if (slot.editor.getOption(monaco.editor.EditorOption.fontSize) !== fontSize) {
+      slot.editor.updateOptions({ fontSize, lineHeight: Math.round(fontSize * 1.5) })
+    }
+    this.report()
+    return slot.editor
+  }
+
+  /** Detach the editor owned by `owner`, if any, and return it to the pool. */
+  release(owner: string): void {
+    const slot = this.slots.find((s) => s.owner === owner)
+    if (!slot) return
+    slot.owner = null
+    slot.dom.remove()
+    this.trim()
+    this.report()
+  }
+
+  /** Re-measure an owner's editor after its container changed size. */
+  layout(owner: string, width?: number, height?: number): void {
+    const slot = this.slots.find((s) => s.owner === owner)
+    if (!slot) return
+    if (width !== undefined && height !== undefined) {
+      slot.editor.layout({ width, height })
+    } else {
+      slot.editor.layout()
+    }
+  }
+
+  private slotFor(owner: string): Slot | null {
+    const own = this.slots.find((s) => s.owner === owner)
+    if (own) return own
+
+    const free = this.slots.find((s) => s.owner === null)
+    if (free) return free
+
+    if (this.slots.length < this.max) return this.create()
+
+    // Pool exhausted — evict the least-recently-used slot.
+    let lru: Slot | null = null
+    for (const slot of this.slots) {
+      if (!lru || slot.lastUsed < lru.lastUsed) lru = slot
+    }
+    if (!lru) return null
+    lru.owner = null
+    lru.dom.remove()
+    return lru
+  }
+
+  /**
+   * Drop idle slots beyond `max`. Slots still owned by a mounted node are kept
+   * until their owner releases them — disposing a live editor under its node
+   * leaves the node blank until something else forces a re-acquire.
+   */
+  private trim(): void {
+    while (this.slots.length > this.max) {
+      const idle = this.slots.findIndex((s) => s.owner === null)
+      if (idle === -1) break
+      const [victim] = this.slots.splice(idle, 1)
+      victim.editor.dispose()
+      victim.dom.remove()
+    }
+  }
+
+  private report(): void {
+    useApp.getState().setStats({ liveEditors: this.liveCount, poolSlots: this.slotCount })
+  }
+
+  private create(): Slot {
+    const dom = document.createElement('div')
+    dom.className = 'pooled-editor'
+    // Monaco measures on construction; give it a real size in a real document
+    // or it initialises with a zero viewport and renders nothing on first mount.
+    dom.style.width = '400px'
+    dom.style.height = '300px'
+    document.body.appendChild(dom)
+
+    const editor = monaco.editor.create(dom, BASE_OPTIONS)
+    dom.remove()
+
+    const slot: Slot = { editor, dom, owner: null, lastUsed: ++this.tick }
+    this.slots.push(slot)
+    return slot
+  }
+}
+
+export const editorPool = new EditorPool()

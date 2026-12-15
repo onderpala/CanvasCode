@@ -1,0 +1,161 @@
+import { useEffect, useRef } from 'react'
+import { useReactFlow, useStoreApi } from '@xyflow/react'
+import { useApp } from '../store'
+import { languageColor } from './languages'
+
+const W = 200
+const H = 132
+const PAD = 10
+const WORLD_PAD = 60
+
+interface ViewMapping {
+  ox: number
+  oy: number
+  scale: number
+  offX: number
+  offY: number
+}
+
+/**
+ * Lightweight bitmap minimap.
+ *
+ * React Flow's built-in MiniMap is SVG + React state: every pan frame it
+ * re-renders 40+ node rects and mutates viewBox / mask `d`, which showed up as
+ * ~1 layout per pointermove. This canvas version subscribes to the store
+ * outside React and repaints directly (one 2D draw, no layout, no commit).
+ */
+export function MiniMapCanvas() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const mappingRef = useRef<ViewMapping | null>(null)
+  const storeApi = useStoreApi()
+  const rf = useReactFlow()
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    let raf = 0
+
+    const draw = () => {
+      raf = 0
+      const s = storeApi.getState()
+      const nodes = Array.from(s.nodeLookup.values())
+      if (nodes.length === 0) return
+
+      let minX = Infinity
+      let minY = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      for (const n of nodes) {
+        const w = n.measured?.width ?? (n.width as number | undefined) ?? 440
+        const h = n.measured?.height ?? (n.height as number | undefined) ?? 320
+        minX = Math.min(minX, n.position.x)
+        minY = Math.min(minY, n.position.y)
+        maxX = Math.max(maxX, n.position.x + w)
+        maxY = Math.max(maxY, n.position.y + h)
+      }
+
+      const ox = minX - WORLD_PAD
+      const oy = minY - WORLD_PAD
+      const worldW = Math.max(1, maxX - minX + WORLD_PAD * 2)
+      const worldH = Math.max(1, maxY - minY + WORLD_PAD * 2)
+      const scale = Math.min((W - PAD * 2) / worldW, (H - PAD * 2) / worldH)
+      const offX = (W - worldW * scale) / 2
+      const offY = (H - worldH * scale) / 2
+      mappingRef.current = { ox, oy, scale, offX, offY }
+      const toX = (x: number) => offX + (x - ox) * scale
+      const toY = (y: number) => offY + (y - oy) * scale
+
+      const app = useApp.getState()
+      const light = app.theme === 'light'
+      const accentsOn = !!app.plugins['language-accents']
+
+      ctx.clearRect(0, 0, W, H)
+      ctx.fillStyle = light ? '#f8f4ea' : '#111824'
+      ctx.fillRect(0, 0, W, H)
+
+      ctx.globalAlpha = 0.55
+      for (const n of nodes) {
+        const w = n.measured?.width ?? (n.width as number | undefined) ?? 440
+        const h = n.measured?.height ?? (n.height as number | undefined) ?? 320
+        const language = (n.data as { language?: string } | undefined)?.language ?? ''
+        ctx.fillStyle = accentsOn ? languageColor(language) : light ? '#c8bfab' : '#2a3242'
+        ctx.fillRect(
+          toX(n.position.x),
+          toY(n.position.y),
+          Math.max(1.5, w * scale),
+          Math.max(1.5, h * scale),
+        )
+      }
+      ctx.globalAlpha = 1
+
+      const [tx, ty, zoom] = s.transform
+      const viewX = toX(-tx / zoom)
+      const viewY = toY(-ty / zoom)
+      const viewW = (s.width / zoom) * scale
+      const viewH = (s.height / zoom) * scale
+      ctx.strokeStyle = light ? '#2f5bd1' : '#6b9bff'
+      ctx.lineWidth = 1.25
+      ctx.strokeRect(viewX + 0.5, viewY + 0.5, viewW, viewH)
+    }
+
+    const scheduleDraw = () => {
+      if (!raf) raf = requestAnimationFrame(draw)
+    }
+    const unsubFlow = storeApi.subscribe((s, prev) => {
+      if (
+        s.transform !== prev.transform ||
+        s.width !== prev.width ||
+        s.height !== prev.height ||
+        s.nodeLookup !== prev.nodeLookup
+      ) {
+        scheduleDraw()
+      }
+    })
+    const unsubApp = useApp.subscribe((s, prev) => {
+      if (
+        s.plugins['language-accents'] !== prev.plugins['language-accents'] ||
+        s.theme !== prev.theme
+      ) {
+        scheduleDraw()
+      }
+    })
+    scheduleDraw()
+    return () => {
+      unsubFlow()
+      unsubApp()
+      if (raf) cancelAnimationFrame(raf)
+    }
+  }, [storeApi])
+
+  const panTo = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current
+    const mapping = mappingRef.current
+    if (!canvas || !mapping) return
+    const rect = canvas.getBoundingClientRect()
+    const px = clientX - rect.left
+    const py = clientY - rect.top
+    const worldX = mapping.ox + (px - mapping.offX) / mapping.scale
+    const worldY = mapping.oy + (py - mapping.offY) / mapping.scale
+    const zoom = storeApi.getState().transform[2]
+    void rf.setCenter(worldX, worldY, { zoom, duration: 120 })
+  }
+
+  return (
+    <div className="canvas-minimap" title="Minimap — click or drag to pan">
+      <canvas
+        ref={canvasRef}
+        width={W}
+        height={H}
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId)
+          panTo(e.clientX, e.clientY)
+        }}
+        onPointerMove={(e) => {
+          if (e.buttons & 1) panTo(e.clientX, e.clientY)
+        }}
+      />
+    </div>
+  )
+}
