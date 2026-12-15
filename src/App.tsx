@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ReactFlow,
+  ControlButton,
   Controls,
   useNodesState,
   useEdgesState,
@@ -16,13 +17,13 @@ import { OverlayLayer } from './canvas/OverlayLayer'
 import { Toolbar } from './ui/Toolbar'
 import { Stats } from './ui/Stats'
 import { AppMenuBar } from './ui/AppMenuBar'
-import { Explorer } from './ui/Explorer'
+import { Explorer, type ExplorerFile } from './ui/Explorer'
 import { ChatPanel, type ChatMessage } from './ui/ChatPanel'
 import { PluginsPanel } from './ui/PluginsPanel'
 import { ShortcutsModal } from './ui/ShortcutsModal'
 import type { AppAction } from './ui/actions'
 import { generateNodes } from './sample/generate'
-import { useApp } from './store'
+import { selectGpu, useApp } from './store'
 import { editorPool } from './canvas/editorPool'
 import { disposeUnreferenced, resetModels } from './canvas/models'
 import { clearPreviewSnapshots } from './canvas/colorize'
@@ -30,19 +31,27 @@ import { runHitTest } from './canvas/hitTest'
 import { NodeActionsContext } from './canvas/nodeActions'
 import { applyMonacoTheme } from './monaco/theme'
 import { MiniMapCanvas } from './canvas/MiniMapCanvas'
+import { FolderRegions } from './canvas/FolderRegions'
+import { computeFolderRegions, type FolderRegion } from './canvas/folders'
+import { placeByFolder } from './canvas/placeByFolder'
+import { SceneLayer } from './canvas/SceneLayer'
 import { GridBackground } from './canvas/GridBackground'
 import { scheduleCanvasWork } from './canvas/workQueue'
 import { respondToChat, type AssistantContext } from './chat/assistant'
 
 interface LoadedFile {
   path: string
+  folder: string
   name: string
   language: string
   content: string
 }
 
 interface CanvasBridge {
+  platform?: string
   openFolder: () => Promise<LoadedFile[]>
+  windowControl?: (action: 'minimize' | 'toggle-maximize' | 'close') => void
+  onMaximizedChange?: (callback: (maximized: boolean) => void) => () => void
   onMenuAction?: (callback: (action: string) => void) => () => void
 }
 
@@ -53,9 +62,9 @@ declare global {
 }
 
 const nodeTypes = { file: FileNode }
-const COLUMNS = 7
-const CELL_W = 520
-const CELL_H = 400
+/** Breathing room around the board when fitting it, as a fraction of the viewport. */
+const FIT_PADDING = 0.06
+const NO_REGIONS: FolderRegion[] = []
 
 const WELCOME_MESSAGE: ChatMessage = {
   id: 'welcome',
@@ -69,6 +78,41 @@ function newId(): string {
   return typeof crypto !== 'undefined' && 'randomUUID' in crypto
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+
+function regionsOf(nodes: FileNodeType[]): FolderRegion[] {
+  return computeFolderRegions(
+    nodes.map((n) => ({
+      id: n.id,
+      folder: n.data.folder,
+      x: n.position.x,
+      y: n.position.y,
+      width: n.width ?? n.data.width,
+      height: n.height ?? n.data.height,
+    })),
+  )
+}
+
+/**
+ * What the Explorer needs from the nodes, with a stable identity: the nodes
+ * array changes on every frame of a drag, the files in it do not.
+ */
+function useExplorerFiles(nodes: FileNodeType[]): ExplorerFile[] {
+  const cache = useRef<ExplorerFile[]>([])
+  const files = cache.current
+  const same =
+    nodes.length === files.length &&
+    nodes.every((n, i) => n.id === files[i].id && n.data.path === files[i].path)
+  if (!same) {
+    cache.current = nodes.map(({ id, data }) => ({
+      id,
+      name: data.name,
+      path: data.path,
+      folder: data.folder,
+      language: data.language,
+    }))
+  }
+  return cache.current
 }
 
 export default function App() {
@@ -119,6 +163,32 @@ export default function App() {
     [setEdges],
   )
 
+  const regions = useMemo(() => regionsOf(nodes), [nodes])
+
+  /** Frame the whole board, folder outlines included (fitView only knows nodes). */
+  const fitBoard = useCallback((board: FileNodeType[], duration = 250) => {
+    const [root] = regionsOf(board)
+    if (root) void flowRef.current?.fitBounds(root, { padding: FIT_PADDING, duration })
+  }, [])
+
+  const focusRegion = useCallback((region: FolderRegion) => {
+    void flowRef.current?.fitBounds(region, { padding: FIT_PADDING, duration: 300 })
+  }, [])
+
+  const moveNodes = useCallback(
+    (ids: string[], dx: number, dy: number) => {
+      const moving = new Set(ids)
+      setNodes((nds) =>
+        nds.map((n) =>
+          moving.has(n.id)
+            ? { ...n, position: { x: n.position.x + dx, y: n.position.y + dy } }
+            : n,
+        ),
+      )
+    },
+    [setNodes],
+  )
+
   const openFolder = useCallback(async () => {
     if (!window.canvas) {
       // eslint-disable-next-line no-alert
@@ -133,26 +203,27 @@ export default function App() {
       // after edits on disk should show disk content, not the cached model.
       resetModels()
       clearPreviewSnapshots()
-      setNodes(
-        files.map((file, i) => ({
-          id: `file-${i}`,
-          type: 'file' as const,
-          position: { x: (i % COLUMNS) * CELL_W, y: Math.floor(i / COLUMNS) * CELL_H },
-          data: { ...file, width: 440, height: 320 },
-        })),
+      const board = placeByFolder(
+        files
+          .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }))
+          .map((file, i) => ({ id: `file-${i}`, data: { ...file, width: 440, height: 320 } })),
       )
+      setNodes(board)
       setEdges([])
+      fitBoard(board)
     } finally {
       setLoading(false)
     }
-  }, [setNodes, setEdges])
+  }, [setNodes, setEdges, fitBoard])
 
   const reset = useCallback(() => {
     resetModels()
     clearPreviewSnapshots()
-    setNodes(generateNodes())
+    const board = generateNodes()
+    setNodes(board)
     setEdges([])
-  }, [setNodes, setEdges])
+    fitBoard(board)
+  }, [setNodes, setEdges, fitBoard])
 
   const selfTest = useCallback(() => {
     const { mode, zoom, settledZoom, setSelfTest } = useApp.getState()
@@ -169,7 +240,27 @@ export default function App() {
       zoom: Math.max(inst.getZoom(), 0.8),
       duration: 300,
     })
-  }, [])
+    setNodes((nds) =>
+      nds.map((n) => (!!n.selected === (n.id === id) ? n : { ...n, selected: n.id === id })),
+    )
+  }, [setNodes])
+
+  const regionsRef = useRef(regions)
+  regionsRef.current = regions
+  const focusFolder = useCallback(
+    (path: string) => {
+      // While filtering, a folder chain can fold further than it does on the board.
+      const region =
+        regionsRef.current.find((r) => r.path === path) ??
+        regionsRef.current.find((r) => path.startsWith(`${r.path}/`) || r.path.startsWith(`${path}/`))
+      if (region) focusRegion(region)
+    },
+    [focusRegion],
+  )
+
+  const explorerFiles = useExplorerFiles(nodes)
+  const selected = nodes.filter((n) => n.selected)
+  const selectedId = selected.length === 1 ? selected[0].id : null
 
   const setNodeSize = useCallback(
     (id: string, width: number, height: number) => {
@@ -249,7 +340,7 @@ export default function App() {
           void inst?.zoomOut({ duration: 150 })
           break
         case 'fit-view':
-          void inst?.fitView({ duration: 250, padding: 0.1 })
+          fitBoard(nodesRef.current)
           break
         case 'zoom-reset':
           void inst?.zoomTo(1, { duration: 150 })
@@ -271,7 +362,7 @@ export default function App() {
           break
       }
     },
-    [openFolder, reset, selfTest],
+    [openFolder, reset, selfTest, fitBoard],
   )
 
   // Actions triggered by the native Electron menu.
@@ -357,15 +448,13 @@ export default function App() {
       resetZoom: () => {
         void flowRef.current?.zoomTo(1, { duration: 150 })
       },
-      fitView: () => {
-        void flowRef.current?.fitView({ duration: 250, padding: 0.1 })
-      },
+      fitView: () => fitBoard(nodesRef.current),
       openFolder,
       resetBoard: reset,
       runSelfTest: selfTest,
       focusByName,
     }),
-    [openFolder, reset, selfTest, focusByName],
+    [openFolder, reset, selfTest, focusByName, fitBoard],
   )
 
   const handleSend = useCallback(
@@ -378,7 +467,9 @@ export default function App() {
   )
 
   const minimapOn = !!plugins.minimap
+  const regionsOn = !!plugins['folder-regions']
   const gridOn = !!plugins['grid-background']
+  const gpuOn = useApp(selectGpu)
 
   const closeSidePanel = useCallback(() => useApp.getState().toggleSidePanel(), [])
 
@@ -386,7 +477,14 @@ export default function App() {
     <div className="app">
       <AppMenuBar onAction={runAction} />
       <div className="app__body">
-        {explorerOpen && <Explorer nodes={nodes} onFocusNode={focusNode} />}
+        {explorerOpen && (
+          <Explorer
+            files={explorerFiles}
+            selectedId={selectedId}
+            onFocusFile={focusNode}
+            onFocusFolder={focusFolder}
+          />
+        )}
 
         <main className="app__main">
           <Toolbar
@@ -396,7 +494,7 @@ export default function App() {
             loading={loading}
             fileCount={nodes.length}
           />
-          <div className="canvas-wrap">
+          <div className={`canvas-wrap${gpuOn ? ' gpu-canvas' : ''}`}>
             <NodeActionsContext.Provider value={nodeActions}>
             <ReactFlow
               nodes={nodes}
@@ -406,18 +504,34 @@ export default function App() {
               onConnect={onConnect}
               onInit={(inst) => {
                 flowRef.current = inst
+                fitBoard(nodesRef.current, 0)
               }}
               nodeTypes={nodeTypes}
               minZoom={0.05}
               maxZoom={4}
-              fitView
               proOptions={{ hideAttribution: false }}
-              // Nodes cull themselves via the LOD tiers; React Flow's own culling
-              // would fight the pool's nearest-to-centre priority.
-              onlyRenderVisibleElements={false}
+              // On the GPU canvas a node is just a hit target, cheap to mount, and
+              // every mounted one costs the browser time per frame. The DOM tiers
+              // keep all nodes mounted: there, mounting is the expensive part.
+              onlyRenderVisibleElements={gpuOn}
             >
-              {gridOn && <GridBackground />}
-              <Controls showInteractive={false} />
+              {plugins['gpu-canvas'] && <SceneLayer regions={regionsOn ? regions : NO_REGIONS} />}
+              {gridOn && !gpuOn && <GridBackground />}
+              {regionsOn && (
+                <FolderRegions regions={regions} onFocus={focusRegion} onMove={moveNodes} />
+              )}
+              <Controls showInteractive={false} showFitView={false}>
+                <ControlButton
+                  className="react-flow__controls-fitview"
+                  onClick={() => fitBoard(nodesRef.current)}
+                  title="Fit view"
+                  aria-label="Fit view"
+                >
+                  <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
+                    <path d="M1 4V1h3M8 1h3v3M11 8v3H8M4 11H1V8" />
+                  </svg>
+                </ControlButton>
+              </Controls>
               {minimapOn && <MiniMapCanvas />}
               <LodController />
               <OverlayLayer />

@@ -9,17 +9,19 @@ import {
   type CSSProperties,
 } from 'react'
 import { Handle, NodeResizer, Position, type NodeProps, type Node } from '@xyflow/react'
-import { useApp, selectTier } from '../store'
+import { useApp, selectGpu, selectTier } from '../store'
 import { editorPool, newOwnerKey } from './editorPool'
 import { getModel } from './models'
-import { getPreviewSnapshot, peekPreviewSnapshot } from './colorize'
-import { languageColor } from './languages'
+import { countLines, formatCount, getPreviewSnapshot, peekPreviewSnapshot } from './colorize'
+import { HEADER_HEIGHT, languageColor } from './languages'
 import { scheduleCanvasWork, type WorkHandle } from './workQueue'
 import { NodeActionsContext } from './nodeActions'
 import { applyMonacoTheme } from '../monaco/theme'
 
 export type FileNodeData = {
   path: string
+  /** Containing folder, '/'-separated, starting with the opened folder's name. */
+  folder: string
   name: string
   language: string
   content: string
@@ -29,10 +31,16 @@ export type FileNodeData = {
 
 export type FileNodeType = Node<FileNodeData, 'file'>
 
-const HEADER_HEIGHT = 26
+/** Used when the Language Accents plugin is off. */
+export const NEUTRAL_ACCENT = '#64748b'
 
 function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeType>) {
-  const tier = useApp(selectTier(id))
+  // With the GPU canvas on, block and preview look the same from here: an empty
+  // frame. Folding them into one value avoids a re-render at that threshold.
+  const tier = useApp((s) => {
+    const own = selectTier(id)(s)
+    return own !== 'live' && selectGpu(s) ? 'gpu' : own
+  })
   const mode = useApp((s) => s.mode)
   // Only live nodes in counter mode care about settledZoom; preview/block nodes
   // select a constant 1 so a gesture settling does not re-render all 43 nodes.
@@ -57,9 +65,9 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
   const nodeHeight = typeof height === 'number' && height > 0 ? height : data.height
   const bodyWidth = nodeWidth
   const bodyHeight = Math.max(1, nodeHeight - HEADER_HEIGHT)
-  const accent = accentsOn ? languageColor(data.language) : '#64748b'
+  const accent = accentsOn ? languageColor(data.language) : NEUTRAL_ACCENT
   const lineCount = useMemo(
-    () => (data.content.length === 0 ? 1 : data.content.split('\n').length),
+    () => countLines(data.content),
     [data.content],
   )
 
@@ -117,6 +125,7 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
     <div
       className={`file-node tier-${tier}${selected ? ' selected' : ''}`}
       style={rootStyle}
+      aria-label={data.name}
     >
       <NodeResizer
         isVisible={selected}
@@ -129,6 +138,8 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
         }
       />
       <Handle type="target" position={Position.Left} />
+      {tier !== 'gpu' && (
+        <>
       <div className="file-node__header" style={{ height: HEADER_HEIGHT }}>
         <span className="file-node__dot" style={{ background: accent }} />
         <span className="file-node__name">{data.name}</span>
@@ -159,13 +170,21 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
             />
           ))}
       </div>
+        </>
+      )}
       <Handle type="source" position={Position.Right} />
     </div>
   )
 }
 
-/** Cheapest tier: no text at all, just enough shape to navigate by. */
-function BlockTier({ accent, data }: { accent: string; data: FileNodeData }) {
+/**
+ * Cheapest tier: no text at all, just enough shape to navigate by.
+ *
+ * Plain rectangles on purpose. Measured with 200 files on the board, a single
+ * SVG path per file made panning several times slower than these; translucent
+ * colours avoid the effect layer that `opacity` would add to every line.
+ */
+const BlockTier = memo(function BlockTier({ accent, data }: { accent: string; data: FileNodeData }) {
   const lines = Math.min(40, Math.max(6, Math.round(data.content.length / 90)))
   return (
     <div className="tier-block__inner">
@@ -175,14 +194,13 @@ function BlockTier({ accent, data }: { accent: string; data: FileNodeData }) {
           className="tier-block__line"
           style={{
             width: `${28 + ((i * 37) % 62)}%`,
-            background: accent,
-            opacity: 0.18 + ((i % 5) * 0.04),
+            background: `color-mix(in srgb, ${accent} ${18 + (i % 5) * 4}%, transparent)`,
           }}
         />
       ))}
     </div>
   )
-}
+})
 
 /**
  * Mid tier: real syntax colours as a cached 2D-canvas bitmap snapshot.
@@ -272,10 +290,6 @@ function PreviewTier({ data }: { data: FileNodeData }) {
       aria-hidden="true"
     />
   )
-}
-
-function formatCount(n: number): string {
-  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
 }
 
 export const FileNode = memo(FileNodeImpl)

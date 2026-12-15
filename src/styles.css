@@ -277,7 +277,6 @@ body {
 
 .tier-block__line {
   height: 4px;
-  border-radius: 2px;
   flex: none;
 }
 
@@ -659,37 +658,79 @@ body {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 0 6px 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+  padding-bottom: 8px;
 }
 
-.explorer__item {
+.explorer__row {
+  --indent: 12px;
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 5px 7px;
-  background: transparent;
-  border: 0;
-  border-radius: 5px;
-  color: var(--text);
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px 0 calc(8px + var(--depth) * var(--indent));
+  font-size: 12.5px;
   cursor: pointer;
+  user-select: none;
 }
 
-.explorer__item:hover {
+/* Indent guides: one hairline per ancestor, lined up with its chevron. */
+.explorer__row::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 15px;
+  width: calc(var(--depth) * var(--indent));
+  background: repeating-linear-gradient(
+    90deg,
+    var(--border) 0 1px,
+    transparent 1px var(--indent)
+  );
+  pointer-events: none;
+}
+
+.explorer__row:hover {
   background: var(--surface-raised);
 }
 
-.explorer__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+.explorer__row[aria-selected='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.explorer__row:focus-visible {
+  outline-offset: -2px;
+}
+
+.explorer__row.is-file {
+  /* Line file marks up with folder icons, past the chevron column. */
+  padding-left: calc(27px + var(--depth) * var(--indent));
+}
+
+.explorer__chevron,
+.explorer__folder,
+.explorer__locate svg,
+.explorer__collapse svg {
+  width: 14px;
+  height: 14px;
   flex: none;
+  display: block;
+}
+
+.explorer__chevron,
+.explorer__folder {
+  color: var(--muted);
+}
+
+.explorer__row[aria-expanded='true'] .explorer__chevron {
+  transform: rotate(90deg);
+}
+
+.explorer__badge {
+  flex: none;
+  width: 16px;
+  color: var(--muted);
+  font: 700 9px/1 "Adwaita Mono", ui-monospace, Menlo, Consolas, monospace;
+  text-align: center;
 }
 
 .explorer__name {
@@ -699,21 +740,60 @@ body {
   white-space: nowrap;
 }
 
-.explorer__tier {
-  font-size: 9px;
-  font-weight: 600;
-  padding: 1px 4px;
-  border-radius: 3px;
-  background: var(--surface-raised);
+.explorer__count {
   color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
-.explorer__tier.is-live {
-  color: var(--good);
+.explorer__live {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--good);
 }
 
-.explorer__tier.is-preview {
-  color: var(--warn);
+.explorer__locate,
+.explorer__collapse {
+  flex: none;
+  padding: 3px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.explorer__locate {
+  display: none;
+}
+
+.explorer__row:is(:hover, :focus-visible) .explorer__locate {
+  display: block;
+}
+
+.explorer__row:is(:hover, :focus-visible) .explorer__count {
+  display: none;
+}
+
+.explorer__locate:hover,
+.explorer__collapse:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.explorer .panel-head {
+  gap: 8px;
+}
+
+.explorer .panel-head__title {
+  flex: 1;
+}
+
+.explorer__collapse:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .explorer__empty {
@@ -721,14 +801,6 @@ body {
   color: var(--muted);
   font-size: 12px;
   text-align: center;
-}
-
-.explorer__footer {
-  padding: 8px 12px;
-  border-top: 1px solid var(--border);
-  color: var(--muted);
-  font-size: 10px;
-  flex: none;
 }
 
 .side-panel__tabs {
@@ -1258,31 +1330,6 @@ body {
   box-shadow: var(--shadow);
 }
 
-.menubar__theme {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.menubar__theme:hover {
-  border-color: var(--border-bright);
-  color: var(--text);
-}
-
-.menubar__theme-glyph {
-  color: var(--accent-2);
-  font-size: 12px;
-  line-height: 1;
-}
-
 .toolbar {
   padding: 7px 12px;
   gap: 12px;
@@ -1300,7 +1347,6 @@ body {
 .chat__send,
 .chat__chip,
 .switch,
-.explorer__item,
 .menubar__toggle,
 .menubar__trigger {
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
@@ -1320,10 +1366,6 @@ body {
 
 .stats {
   border-left: 2px solid var(--accent);
-}
-
-.explorer__item:hover {
-  background: var(--accent-soft);
 }
 
 .chat__chip:hover:not(:disabled) {
@@ -1359,10 +1401,6 @@ body {
   color: inherit;
 }
 
-:root[data-theme='light'] .tier-block__line {
-  opacity: 0.28;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .file-node,
   .file-node__resize-handle,
@@ -1371,7 +1409,6 @@ body {
   .chat__send,
   .chat__chip,
   .switch,
-  .explorer__item,
   .menubar__toggle,
   .menubar__trigger {
     transition: none;
@@ -1381,4 +1418,162 @@ body {
 /* Resize controls must sit above node content for hit-testing */
 .file-node > .react-flow__resize-control {
   z-index: 6;
+}
+
+/* --- Folder regions ------------------------------------------------------- */
+
+.folder-regions {
+  --inv-zoom: 1;
+  position: absolute;
+  inset: 0;
+  /* Behind edges and file windows, inside the viewport's stacking context. */
+  z-index: -1;
+  pointer-events: none;
+}
+
+.folder-region {
+  --hue: var(--muted);
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: calc(1px * clamp(1, var(--inv-zoom), 6)) solid
+    color-mix(in srgb, var(--hue) 42%, transparent);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--hue) 8%, transparent);
+}
+
+.folder-region[data-root] {
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+}
+
+.folder-region__label {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  max-width: 100%;
+  height: var(--folder-header);
+  padding: 0 40px;
+  border: 0;
+  background: none;
+  color: color-mix(in srgb, var(--hue) 55%, var(--text));
+  font: inherit;
+  font-weight: 600;
+  /* 14 px on screen at any zoom, until the header has no more room. */
+  font-size: clamp(18px, calc(14px * var(--inv-zoom)), calc(var(--folder-header) * 0.68));
+  line-height: 1;
+  white-space: nowrap;
+  cursor: grab;
+  pointer-events: all;
+}
+
+.folder-region__label:hover .folder-region__name {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.folder-region__label:active {
+  cursor: grabbing;
+}
+
+.folder-region__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+}
+
+.folder-region__count {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.75em;
+  font-weight: 400;
+}
+
+/* --- GPU canvas ----------------------------------------------------------- */
+
+.scene-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* Hit targets only: the WebGL scene underneath supplies the pixels, so these
+   must not paint anything until they are hovered or selected. */
+.file-node.tier-gpu {
+  background: none;
+  border-color: transparent;
+  box-shadow: none;
+  transition: none;
+}
+.file-node.tier-gpu:hover {
+  border-color: var(--border-bright);
+}
+.file-node.tier-gpu.selected {
+  border-color: var(--node-accent, var(--accent));
+  box-shadow: 0 0 0 1.5px var(--node-accent, var(--accent));
+}
+.file-node.tier-gpu:not(:hover, .selected) > .react-flow__handle {
+  background: none;
+  border-color: transparent;
+}
+.gpu-canvas .folder-region {
+  border-color: transparent;
+  background: none;
+}
+
+/* --- Title bar ------------------------------------------------------------ */
+
+.menubar {
+  -webkit-app-region: drag;
+}
+
+/* A drag region swallows clicks, so it is off while a menu waits for an
+   outside click to close it. */
+.menubar.has-open-menu,
+.menubar :is(button, .menubar__dropdown) {
+  -webkit-app-region: no-drag;
+}
+
+.menubar[data-platform='darwin'] {
+  padding-left: 80px;
+}
+
+.window-controls {
+  display: flex;
+  align-self: stretch;
+  margin: 0 -10px 0 8px;
+}
+
+.window-controls button {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: default;
+}
+
+.window-controls button:hover {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+.window-controls button:focus-visible {
+  outline-offset: -2px;
+}
+
+.window-controls .window-controls__close:hover {
+  background: #c93c3c;
+  color: #fff;
+}
+
+.window-controls svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.1;
 }

@@ -39,10 +39,12 @@ window.MonacoEnvironment = {
 monaco.languages.typescript.typescriptDefaults.setDiagnosticsOptions({
   noSemanticValidation: true,
   noSyntaxValidation: true,
+  noSuggestionDiagnostics: true,
 })
 monaco.languages.typescript.javascriptDefaults.setDiagnosticsOptions({
   noSemanticValidation: true,
   noSyntaxValidation: true,
+  noSuggestionDiagnostics: true,
 })
 
 monaco.editor.defineTheme('canvascode', {

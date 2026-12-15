@@ -21,6 +21,9 @@ const selectTransform = (s: ReactFlowState) => s.transform
 export function LodController() {
   const transform = useStore(selectTransform)
   const nodeLookup = useStore((s: ReactFlowState) => s.nodeLookup)
+  // nodeLookup is mutated in place, so its identity never signals moved or
+  // replaced nodes; the nodes array does.
+  const nodes = useStore((s: ReactFlowState) => s.nodes)
   const width = useStore((s: ReactFlowState) => s.width)
   const height = useStore((s: ReactFlowState) => s.height)
   // Subscribed so toolbar changes re-run tier assignment immediately, instead
@@ -187,7 +190,7 @@ export function LodController() {
     })
 
     return () => cancelAnimationFrame(frame.current ?? 0)
-  }, [transform, nodeLookup, width, height, liveThreshold, previewThreshold, poolMax])
+  }, [transform, nodes, nodeLookup, width, height, liveThreshold, previewThreshold, poolMax])
 
   return null
 }

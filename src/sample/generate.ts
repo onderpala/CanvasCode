@@ -1,4 +1,5 @@
-import type { FileNodeType } from '../canvas/FileNode'
+import type { FileNodeData, FileNodeType } from '../canvas/FileNode'
+import { placeByFolder } from '../canvas/placeByFolder'
 
 interface Template {
   name: string
@@ -283,28 +284,33 @@ Three tiers, switched on zoom:
   },
 ]
 
-const COLUMNS = 7
-const CELL_W = 520
-const CELL_H = 400
+/** Where each template's copies live, cycled, so the sample has a real hierarchy. */
+const FOLDERS: Record<string, string[]> = {
+  'service.ts': ['src/services', 'src/services/agents'],
+  'reducer.ts': ['src/state'],
+  'layout.css': ['src/ui/styles', 'src/ui'],
+  'worker.js': ['src/workers'],
+  'notes.md': ['docs', 'docs/decisions'],
+  'config.json': ['config'],
+}
+
+const SAMPLE_ROOT = 'sample'
 
 export function generateNodes(count = 42): FileNodeType[] {
-  const nodes: FileNodeType[] = []
+  const files: Array<{ id: string; data: FileNodeData }> = []
 
   for (let i = 0; i < count; i++) {
     const template = TEMPLATES[i % TEMPLATES.length]
     const suffix = Math.floor(i / TEMPLATES.length)
     const name = suffix === 0 ? template.name : template.name.replace('.', `-${suffix}.`)
-    const path = `src/module-${i}/${name}`
+    const folders = FOLDERS[template.name]
+    const folder = `${SAMPLE_ROOT}/${folders[suffix % folders.length]}`
 
-    nodes.push({
+    files.push({
       id: `node-${i}`,
-      type: 'file',
-      position: {
-        x: (i % COLUMNS) * CELL_W,
-        y: Math.floor(i / COLUMNS) * CELL_H,
-      },
       data: {
-        path,
+        path: `${folder}/${name}`,
+        folder,
         name,
         language: template.language,
         content: template.body(i),
@@ -314,15 +320,13 @@ export function generateNodes(count = 42): FileNodeType[] {
     })
   }
 
-  // Two nodes on the same file, side by side — edits in one appear in the
-  // other because they share a Monaco model. This is the shared-buffer demo.
-  const twin = nodes[0]
-  nodes.push({
+  // Two nodes on the same file — edits in one appear in the other because they
+  // share a Monaco model. This is the shared-buffer demo.
+  const twin = files[0]
+  files.push({
     id: 'node-twin',
-    type: 'file',
-    position: { x: (count % COLUMNS) * CELL_W, y: Math.floor(count / COLUMNS) * CELL_H },
     data: { ...twin.data, name: `${twin.data.name} (same buffer)` },
   })
 
-  return nodes
+  return placeByFolder(files)
 }

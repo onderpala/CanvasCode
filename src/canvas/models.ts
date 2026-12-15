@@ -1,8 +1,18 @@
 import { monaco } from '../monaco/setup'
 import { useApp } from '../store'
 
+let reportQueued = false
+
+/** Deferred: models are created while nodes render, when store writes are not allowed. */
 function reportModels(): void {
-  useApp.getState().setStats({ models: models.size })
+  if (reportQueued) return
+  reportQueued = true
+  queueMicrotask(() => {
+    reportQueued = false
+    if (useApp.getState().stats.models !== models.size) {
+      useApp.getState().setStats({ models: models.size })
+    }
+  })
 }
 
 /**
@@ -14,6 +24,21 @@ function reportModels(): void {
  */
 const models = new Map<string, monaco.editor.ITextModel>()
 
+type ChangeListener = (path: string) => void
+const changeListeners = new Set<ChangeListener>()
+
+/** Notified with the file path whenever a shared buffer is edited. */
+export function onModelChange(listener: ChangeListener): () => void {
+  changeListeners.add(listener)
+  return () => changeListeners.delete(listener)
+}
+
+/** The buffer for `path` if something has opened it; never creates one. */
+export function peekModel(path: string): monaco.editor.ITextModel | undefined {
+  const model = models.get(path)
+  return model && !model.isDisposed() ? model : undefined
+}
+
 export function getModel(path: string, content: string, language: string): monaco.editor.ITextModel {
   const existing = models.get(path)
   if (existing && !existing.isDisposed()) return existing
@@ -22,10 +47,14 @@ export function getModel(path: string, content: string, language: string): monac
   // treat those characters as URI syntax.
   const uri = monaco.Uri.from({
     scheme: 'inmemory',
-    path: `/canvas/${path.replace(/\\/g, '/')}`,
+    // No leading slash on absolute paths: the TypeScript worker collapses
+    // `//` and then cannot find the file it was asked about.
+    path: `/canvas/${path.replace(/\\/g, '/').replace(/^\/+/, '')}`,
   })
   const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(content, language, uri)
   models.set(path, model)
+  // Released with the model when it is disposed.
+  model.onDidChangeContent(() => changeListeners.forEach((listener) => listener(path)))
   reportModels()
   return model
 }

@@ -70,6 +70,9 @@ interface AppState {
   /** Plugin feature flags, keyed by PluginId. */
   plugins: Record<string, boolean>
 
+  /** The WebGL scene is up; until then, or without WebGL2, the DOM tiers draw. */
+  gpuReady: boolean
+
   /** Continuous viewport zoom, updated every frame. */
   zoom: number
   /** Zoom debounced to gesture-end; drives Monaco font size so we don't relayout per frame. */
@@ -94,6 +97,7 @@ interface AppState {
   openSidePanel: (tab: PanelTab) => void
   setPluginEnabled: (id: string, enabled: boolean) => void
   togglePlugin: (id: string) => void
+  setGpuReady: (ready: boolean) => void
   setZoom: (zoom: number, settledZoom: number) => void
   setLod: (tierById: Record<string, Tier>, liveIds: string[]) => void
   setStats: (patch: Partial<Stats>) => void
@@ -113,6 +117,8 @@ export const useApp = create<AppState>((set) => ({
   sidePanelOpen: true,
   sidePanelTab: 'chat',
   plugins: { ...DEFAULT_PLUGINS },
+
+  gpuReady: false,
 
   zoom: 1,
   settledZoom: 1,
@@ -166,11 +172,15 @@ export const useApp = create<AppState>((set) => ({
     set((s) => ({ plugins: { ...s.plugins, [id]: enabled } })),
   togglePlugin: (id) =>
     set((s) => ({ plugins: { ...s.plugins, [id]: !s.plugins[id] } })),
+  setGpuReady: (gpuReady) => set({ gpuReady }),
   setZoom: (zoom, settledZoom) => set({ zoom, settledZoom }),
   setLod: (tierById, liveIds) => set({ tierById, liveIds }),
   setStats: (patch) => set((s) => ({ stats: { ...s.stats, ...patch } })),
   setSelfTest: (selfTest) => set({ selfTest }),
 }))
+
+/** Whether the WebGL scene, rather than the DOM, is drawing the board. */
+export const selectGpu = (s: AppState) => s.gpuReady && !!s.plugins['gpu-canvas']
 
 /** Selector helper — a node re-renders only when *its own* tier changes. */
 export const selectTier = (id: string) => (s: AppState) => s.tierById[id] ?? 'block'

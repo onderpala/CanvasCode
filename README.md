@@ -80,6 +80,28 @@ viewport centre first**, so the node you're looking at is always the real one.
 
 ### Architecture notes worth keeping
 
+**GPU canvas** (`src/canvas/SceneLayer.tsx`, `sceneRenderer.ts`) — everything
+that is not a live editor (grid, folder areas, file cards) is drawn by one WebGL2
+canvas. Borders and corners are computed in the shader; each card's text is one
+layer of a mipmapped texture array, painted once with Monaco's own tokenizer. A
+pan or zoom frame changes three uniforms and issues two draw calls. File nodes
+stay in the DOM as invisible hit targets, so dragging, selecting and connecting
+still belong to React Flow, and only nodes in view are mounted.
+
+Without WebGL2, after a lost context, or with the *GPU Canvas* plugin off, the
+DOM tiers described above take over. Frame times with vsync off (median / p95 ms,
+RTX 3060 Ti, Electron 45, dev build):
+
+| | DOM, 43 files | GPU, 43 files | DOM, 200 files | GPU, 200 files |
+|---|---|---|---|---|
+| Pan, whole board | 2.5 / 4.3 | 0.7 / 1.0 | 15.5 / 22.7 | 2.2 / 6.8 |
+| Pan, preview zoom | 2.7 / 4.8 | 0.5 / 0.8 | 4.3 / 6.7 | 0.9 / 1.2 |
+| Pan, live editors | 1.5 / 2.4 | 1.1 / 2.0 | 5.2 / 8.4 | 1.9 / 3.1 |
+| Zoom in and out | 1.6 / 6.6 | 0.9 / 2.4 | 6.6 / 17.2 | 1.3 / 5.1 |
+
+A 240 Hz display leaves 4.2 ms per frame. Known trade-off: a live editor is
+always painted above GPU cards, even where a dragged card overlaps it.
+
 **Editor pooling** (`src/canvas/editorPool.ts`) — constructing a Monaco editor
 is expensive; swapping its model is cheap. The pool builds at most N editors for
 the lifetime of the app and moves their DOM between nodes, LRU-evicting when
@@ -118,23 +140,30 @@ Things worth trying:
 
 The window is laid out as an application shell around the canvas:
 
-- **Menu bar** — in-app `File / View / Canvas / Plugins / Help` menus (also
-  mirrored as a native Electron menu via `menu:action` IPC). File: open folder,
+- **Menu bar** — doubles as the title bar of the frameless window: drag it to
+  move, window buttons on the right. Holds the `File / View / Canvas / Plugins /
+  Help` menus; a hidden native menu supplies the keyboard shortcuts (`menu:action` IPC). File: open folder,
   reset board, quit. View: toggle Explorer / AI Chat / Plugins / Stats HUD,
   zoom controls. Canvas: zoom mode, click test. Plugins: quick toggles.
-- **Explorer** (left) — filterable file list with per-node LOD tier badge;
-  clicking a file centres it on the canvas.
+- **Explorer** (left) — folder tree with the same folder colours as the board.
+  Clicking a file centres and selects it, selecting a file on the canvas reveals
+  it in the tree, and the target icon on a folder zooms to that folder. A green
+  dot marks files open in a live editor. Arrow keys, Home/End and Enter work.
 - **AI Chat** (right tab) — message panel backed by `src/chat/assistant.ts`, a
   local command interpreter (`status`, `switch to overlay mode`, `test clicks`,
   `zoom in`, `fit view`, `enable/disable <plugin>`, `focus <file>`, `/help`).
   It sits behind a single `respondToChat(text, ctx)` function so a real LLM
   provider can replace it without touching the UI.
+- **Folder regions** — opening a folder lays its files out by directory and
+  draws every folder as a nested, tinted area (one hue per branch).
+  Click a folder name to zoom to it, drag the name to move everything inside.
+  Regions are derived from the file positions, so they follow moves and resizes.
 - **Plugins** (right tab) — registry of built-in feature flags
-  (`src/plugins/registry.ts`): Canvas Minimap, Dotted Grid, Language Accents,
+  (`src/plugins/registry.ts`): GPU Canvas, Folder Regions, Canvas Minimap, Dotted Grid, Language Accents,
   Line Metrics. Toggle from the panel, the Plugins menu, or chat
   (`disable minimap`).
-- **Theme & windows** — light / dark theme toggle in the menu bar, `View`
-  menu, `Ctrl/Cmd+Shift+L` or chat (`theme light`); selection reveals resize
+- **Theme & windows** — light / dark theme from the `View` menu,
+  `Ctrl/Cmd+Shift+L` or chat (`theme light`); selection reveals resize
   handles on every canvas window (min 260×160), committed on release.
 - **Keyboard shortcuts** — `?` opens the shortcuts dialog; `1/2/3` switch zoom
   mode, `F` fits view, `Ctrl/Cmd+O/B/J/Shift+P/0` mirror the menus (in Electron
@@ -150,14 +179,18 @@ src/monaco/setup.ts       worker wiring, theme, diagnostics off
 src/canvas/editorPool.ts  the N-instance pool
 src/canvas/models.ts      one model per path, shared across nodes
 src/canvas/colorize.ts    cached 2D-canvas bitmap snapshots for preview tier
+src/canvas/SceneLayer.tsx feeds nodes, folders and card bitmaps to the GPU canvas
+src/canvas/sceneRenderer.ts  the WebGL2 renderer itself
 src/canvas/hitTest.ts     automated click-to-caret measurement
+src/canvas/folders.ts      folder tree, layout packing, region rectangles
+src/canvas/FolderRegions  nested folder areas behind the files
 src/canvas/LodController  per-frame tier assignment + zoom settling
 src/canvas/FileNode.tsx   the three tiers, naive/counter modes
 src/canvas/OverlayLayer   overlay mode
 src/plugins/registry.ts   built-in plugin descriptors / defaults
 src/chat/assistant.ts     local chat command interpreter (LLM seam)
 src/ui/AppMenuBar.tsx     in-app menu bar + panel toggles
-src/ui/Explorer.tsx       file list panel
+src/ui/Explorer.tsx       folder tree panel
 src/ui/ChatPanel.tsx      AI chat panel
 src/ui/PluginsPanel.tsx   plugin cards + switches
 src/ui/ShortcutsModal.tsx keyboard shortcuts dialog
@@ -180,11 +213,27 @@ Deliberate, given the spike's scope:
 - Prod builds are served over a custom `app://` scheme rather than `loadFile`,
   because Chromium refuses to load web workers over `file://` and Monaco needs them.
 
-## Environment note
+## Installing on Windows, macOS and Linux
 
-`npm install` under npm 11 blocks Electron's postinstall, so the binary doesn't
-download. This repo's `package.json` already carries the `allowScripts` entry;
-if you hit it on a fresh clone: `npm approve-scripts electron esbuild && npm rebuild`.
-On this machine the extraction also failed silently and the binary was unzipped
-manually into `node_modules/electron/dist/` with `path.txt` set to `electron`
-(no trailing newline — Electron doesn't trim it).
+Needs Node.js 22.12 or newer. No Rust, Python or C++ build tools.
+
+```bash
+git clone https://github.com/onderpala/CanvasCode.git
+cd CanvasCode
+npm install
+npm run dev
+```
+
+Electron downloads its binary the first time the app starts, so that run takes
+longer. If the download is interrupted, run `npx install-electron`. Port 5273
+has to be free for `npm run dev`.
+
+On a PC with two displays the frame rate follows the one the window is on.
+
+Developed and tested on Linux (GNOME, Wayland). Windows and macOS are untested.
+
+## The earlier Docker version
+
+`backend/`, `frontend/`, `Dockerfile` and `docker-compose.yaml` are the original
+Rust and browser version. It is independent of the Electron app; see
+[README.docker.md](README.docker.md).

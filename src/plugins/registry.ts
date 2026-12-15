@@ -6,7 +6,13 @@
  * checking the flag wherever the feature is rendered — no other plumbing.
  */
 
-export type PluginId = 'minimap' | 'language-accents' | 'line-metrics' | 'grid-background'
+export type PluginId =
+  | 'gpu-canvas'
+  | 'folder-regions'
+  | 'minimap'
+  | 'language-accents'
+  | 'line-metrics'
+  | 'grid-background'
 
 export interface PluginDef {
   id: PluginId
@@ -18,6 +24,22 @@ export interface PluginDef {
 }
 
 export const PLUGIN_LIST: PluginDef[] = [
+  {
+    id: 'gpu-canvas',
+    name: 'GPU Canvas',
+    description: 'Draws files, folders and grid with WebGL. Turn off to compare with DOM rendering.',
+    version: '1.0.0',
+    category: 'Canvas',
+    defaultEnabled: true,
+  },
+  {
+    id: 'folder-regions',
+    name: 'Folder Regions',
+    description: 'Outlines each folder behind its files. Click a name to zoom in, drag it to move.',
+    version: '1.0.0',
+    category: 'Canvas',
+    defaultEnabled: true,
+  },
   {
     id: 'minimap',
     name: 'Canvas Minimap',

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useApp } from '../store'
 import { PLUGIN_LIST } from '../plugins/registry'
 import type { AppAction } from './actions'
+import { WindowControls } from './WindowControls'
 
 interface MenuItem {
   label?: string
@@ -131,7 +132,11 @@ export function AppMenuBar({ onAction }: { onAction: (action: AppAction) => void
   const pluginsActive = sidePanelOpen && sidePanelTab === 'plugins'
 
   return (
-    <div className="menubar" ref={rootRef}>
+    <div
+      className={`menubar${openMenu ? ' has-open-menu' : ''}`}
+      data-platform={window.canvas?.platform}
+      ref={rootRef}
+    >
       <div className="menubar__brand">
         <span className="menubar__logo" aria-hidden>
           ◈
@@ -195,18 +200,6 @@ export function AppMenuBar({ onAction }: { onAction: (action: AppAction) => void
       <div className="menubar__toggles">
         <button
           type="button"
-          className="menubar__theme"
-          onClick={() => onAction('toggle-theme')}
-          title={theme === 'dark' ? 'Switch to light theme (Ctrl+Shift+L)' : 'Switch to dark theme (Ctrl+Shift+L)'}
-          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-        >
-          <span className="menubar__theme-glyph" aria-hidden>
-            {theme === 'dark' ? '☀' : '☾'}
-          </span>
-          {theme === 'dark' ? 'Light' : 'Dark'}
-        </button>
-        <button
-          type="button"
           className={`menubar__toggle${explorerOpen ? ' is-active' : ''}`}
           onClick={() => onAction('toggle-explorer')}
           title="Toggle Explorer (Ctrl+B)"
@@ -230,6 +223,7 @@ export function AppMenuBar({ onAction }: { onAction: (action: AppAction) => void
           Plugins
         </button>
       </div>
+      <WindowControls />
     </div>
   )
 }

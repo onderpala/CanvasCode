@@ -108,7 +108,7 @@ export function MiniMapCanvas() {
         s.transform !== prev.transform ||
         s.width !== prev.width ||
         s.height !== prev.height ||
-        s.nodeLookup !== prev.nodeLookup
+        s.nodes !== prev.nodes
       ) {
         scheduleDraw()
       }

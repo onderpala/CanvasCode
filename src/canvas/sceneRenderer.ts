@@ -1,0 +1,367 @@
+/**
+ * WebGL2 renderer for everything on the board that is not a live editor: the
+ * dotted grid, folder areas and file cards.
+ *
+ * All of it is instanced rectangles. Borders, rounded corners and the header
+ * strip are computed in the fragment shader, so they stay sharp at any zoom;
+ * each card's text is one layer of a mipmapped texture array, uploaded once.
+ * Panning and zooming therefore only change three uniforms and issue one draw
+ * call, whatever the number of files.
+ */
+
+/** Texture layer size. Halves cleanly seven times, down to 7 × 5. */
+export const CARD_TEX_W = 448
+export const CARD_TEX_H = 320
+const MIP_LEVELS = 7
+const LAYER_CHUNK = 64
+const FLOATS = 13
+
+export interface SceneCard {
+  x: number
+  y: number
+  width: number
+  height: number
+  accent: Rgb
+  /** Layer in the texture array, or -1 while the text is not drawn yet. */
+  layer: number
+}
+
+export interface SceneRegion {
+  x: number
+  y: number
+  width: number
+  height: number
+  color: Rgb
+  /** Fill and border opacity. */
+  fill: number
+  border: number
+}
+
+export type Rgb = [number, number, number]
+
+export interface SceneColors {
+  bg: Rgb
+  surface: Rgb
+  header: Rgb
+  border: Rgb
+  dot: Rgb
+}
+
+const GRID_VS = `#version 300 es
+void main() {
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`
+
+const GRID_FS = `#version 300 es
+precision highp float;
+uniform vec2 uView;
+uniform vec3 uCamera;
+uniform float uDpr;
+uniform float uStep;
+uniform vec3 uBg;
+uniform vec3 uDot;
+out vec4 color;
+void main() {
+  vec3 c = uBg;
+  if (uStep > 0.0) {
+    vec2 p = vec2(gl_FragCoord.x, uView.y * uDpr - gl_FragCoord.y) / uDpr;
+    vec2 cell = mod(p - uCamera.xy, uStep) - uStep * 0.5;
+    c = mix(uBg, uDot, 1.0 - smoothstep(0.7, 1.4, length(cell)));
+  }
+  color = vec4(c, 1.0);
+}`
+
+const RECT_VS = `#version 300 es
+layout(location = 0) in vec4 aRect;
+layout(location = 1) in vec4 aColor;
+layout(location = 2) in vec4 aStyle;
+layout(location = 3) in float aLayer;
+uniform vec2 uView;
+uniform vec3 uCamera;
+out vec2 vPos;
+flat out vec2 vSize;
+flat out vec4 vColor;
+flat out vec4 vStyle;
+flat out float vLayer;
+void main() {
+  vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+  // One screen pixel of slack so the anti-aliased edge is not cut off.
+  vec2 local = corner * aRect.zw + (corner * 2.0 - 1.0) / uCamera.z;
+  vec2 screen = (aRect.xy + local) * uCamera.z + uCamera.xy;
+  gl_Position = vec4(screen / uView * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0);
+  vPos = local;
+  vSize = aRect.zw;
+  vColor = aColor;
+  vStyle = aStyle;
+  vLayer = aLayer;
+}`
+
+// aStyle: kind (0 folder area, 1 card), corner radius, fill alpha, border alpha
+const RECT_FS = `#version 300 es
+precision highp float;
+precision highp sampler2DArray;
+uniform vec3 uCamera;
+uniform float uDpr;
+uniform sampler2DArray uCards;
+uniform vec3 uSurface;
+uniform vec3 uHeader;
+uniform vec3 uBorder;
+in vec2 vPos;
+flat in vec2 vSize;
+flat in vec4 vColor;
+flat in vec4 vStyle;
+flat in float vLayer;
+out vec4 color;
+const float HEADER = 26.0;
+void main() {
+  float px = 1.0 / (uCamera.z * uDpr);
+  vec2 uv = vPos / vSize;
+  // Sampled before any branch: derivatives are undefined in varying control flow.
+  vec4 text = texture(uCards, vec3(uv, max(vLayer, 0.0)), -0.4);
+
+  vec2 q = abs(vPos - vSize * 0.5) - vSize * 0.5 + vStyle.y;
+  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - vStyle.y;
+  float inside = clamp(0.5 - d / px, 0.0, 1.0);
+  if (inside <= 0.0) discard;
+
+  if (vStyle.x < 0.5) {
+    float w = clamp(1.0 / uCamera.z, 1.0, 6.0);
+    float edge = clamp((d + w) / px + 0.5, 0.0, 1.0);
+    color = vec4(vColor.rgb, inside * mix(vStyle.z, vStyle.w, edge));
+    return;
+  }
+
+  float w = max(1.0, 0.75 * px);
+  vec3 c = mix(uSurface, uHeader, clamp((HEADER - vPos.y) / px + 0.5, 0.0, 1.0));
+  c = mix(c, uBorder, clamp(1.0 - abs(vPos.y - HEADER) / max(1.0, px), 0.0, 1.0));
+  c = mix(c, vColor.rgb, clamp((3.0 - vPos.y) / px + 0.5, 0.0, 1.0));
+  c = mix(c, vColor.rgb, clamp((3.5 - distance(vPos, vec2(12.5, 14.0))) / px + 0.5, 0.0, 1.0));
+  if (vLayer >= 0.0) c = text.rgb + c * (1.0 - text.a);
+  c = mix(c, uBorder, clamp((d + w) / px + 0.5, 0.0, 1.0));
+  color = vec4(c, inside);
+}`
+
+function compile(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram {
+  const program = gl.createProgram()!
+  for (const [type, source] of [
+    [gl.VERTEX_SHADER, vs],
+    [gl.FRAGMENT_SHADER, fs],
+  ] as const) {
+    const shader = gl.createShader(type)!
+    gl.shaderSource(shader, source)
+    gl.compileShader(shader)
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) {
+      throw new Error(gl.getShaderInfoLog(shader) ?? 'shader failed to compile')
+    }
+    gl.attachShader(program, shader)
+    gl.deleteShader(shader)
+  }
+  gl.linkProgram(program)
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
+    throw new Error(gl.getProgramInfoLog(program) ?? 'program failed to link')
+  }
+  return program
+}
+
+export class SceneRenderer {
+  private readonly gl: WebGL2RenderingContext
+  private readonly grid: WebGLProgram
+  private readonly rects: WebGLProgram
+  private readonly uniforms = new Map<WebGLProgram, Map<string, WebGLUniformLocation | null>>()
+  private readonly vao: WebGLVertexArrayObject
+  private readonly emptyVao: WebGLVertexArrayObject
+  private readonly buffer: WebGLBuffer
+  private texture: WebGLTexture | null = null
+  private layers = 0
+  private count = 0
+  private readonly mips: CanvasRenderingContext2D[] = []
+
+  private constructor(gl: WebGL2RenderingContext) {
+    this.gl = gl
+    this.grid = compile(gl, GRID_VS, GRID_FS)
+    this.rects = compile(gl, RECT_VS, RECT_FS)
+    this.emptyVao = gl.createVertexArray()!
+    this.vao = gl.createVertexArray()!
+    this.buffer = gl.createBuffer()!
+    gl.bindVertexArray(this.vao)
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
+    let offset = 0
+    for (const [location, size] of [4, 4, 4, 1].entries()) {
+      gl.enableVertexAttribArray(location)
+      gl.vertexAttribPointer(location, size, gl.FLOAT, false, FLOATS * 4, offset * 4)
+      gl.vertexAttribDivisor(location, 1)
+      offset += size
+    }
+    gl.enable(gl.BLEND)
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
+    for (let level = 1; level < MIP_LEVELS; level++) {
+      const canvas = document.createElement('canvas')
+      canvas.width = CARD_TEX_W >> level
+      canvas.height = CARD_TEX_H >> level
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+      ctx.imageSmoothingQuality = 'high'
+      this.mips.push(ctx)
+    }
+    this.ensureLayers(1)
+  }
+
+  /** Null when WebGL2 is unavailable; the DOM tiers take over. */
+  static create(canvas: HTMLCanvasElement): SceneRenderer | null {
+    const gl = canvas.getContext('webgl2', {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      powerPreference: 'high-performance',
+    })
+    if (!gl || gl.isContextLost()) return null
+    try {
+      return new SceneRenderer(gl)
+    } catch (error) {
+      console.error('GPU canvas unavailable, using DOM rendering', error)
+      return null
+    }
+  }
+
+  get maxLayers(): number {
+    return this.gl.getParameter(this.gl.MAX_ARRAY_TEXTURE_LAYERS) as number
+  }
+
+  /** Make room for `needed` cards. Returns true when existing layers were lost. */
+  ensureLayers(needed: number): boolean {
+    if (needed <= this.layers) return false
+    const { gl } = this
+    this.layers = Math.min(this.maxLayers, Math.ceil(needed / LAYER_CHUNK) * LAYER_CHUNK)
+    gl.deleteTexture(this.texture)
+    this.texture = gl.createTexture()
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture)
+    gl.texStorage3D(
+      gl.TEXTURE_2D_ARRAY,
+      MIP_LEVELS,
+      gl.RGBA8,
+      CARD_TEX_W,
+      CARD_TEX_H,
+      this.layers,
+    )
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    return true
+  }
+
+  /** Mips are built per card: generateMipmap would redo every layer for each edit. */
+  uploadCard(layer: number, source: HTMLCanvasElement): void {
+    const { gl } = this
+    let from = source
+    this.uploadLevel(0, layer, from)
+    this.mips.forEach((ctx, i) => {
+      const { width, height } = ctx.canvas
+      ctx.clearRect(0, 0, width, height)
+      ctx.drawImage(from, 0, 0, width, height)
+      from = ctx.canvas
+      this.uploadLevel(i + 1, layer, from)
+    })
+    gl.flush()
+  }
+
+  private uploadLevel(level: number, layer: number, source: HTMLCanvasElement): void {
+    const { gl } = this
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture)
+    gl.texSubImage3D(
+      gl.TEXTURE_2D_ARRAY,
+      level,
+      0,
+      0,
+      layer,
+      source.width,
+      source.height,
+      1,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      source,
+    )
+  }
+
+  /** Replace the scene. Painted in order: folder areas, then cards. */
+  setScene(regions: SceneRegion[], cards: SceneCard[]): void {
+    const { gl } = this
+    this.count = regions.length + cards.length
+    const data = new Float32Array(this.count * FLOATS)
+    let at = 0
+    for (const r of regions) {
+      data.set([r.x, r.y, r.width, r.height, ...r.color, 1, 0, 18, r.fill, r.border, -1], at)
+      at += FLOATS
+    }
+    for (const c of cards) {
+      data.set([c.x, c.y, c.width, c.height, ...c.accent, 1, 1, 9, 1, 1, c.layer], at)
+      at += FLOATS
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW)
+  }
+
+  /**
+   * `width` and `height` are passed in rather than read from the canvas:
+   * `clientWidth` would force a layout in the middle of every zoom frame.
+   */
+  draw(
+    camera: readonly [number, number, number],
+    width: number,
+    height: number,
+    gridStep: number,
+    colors: SceneColors,
+  ): void {
+    const { gl } = this
+    const canvas = gl.canvas as HTMLCanvasElement
+    const dpr = window.devicePixelRatio || 1
+    const bufferW = Math.max(1, Math.round(width * dpr))
+    const bufferH = Math.max(1, Math.round(height * dpr))
+    if (canvas.width !== bufferW || canvas.height !== bufferH) {
+      canvas.width = bufferW
+      canvas.height = bufferH
+    }
+    gl.viewport(0, 0, bufferW, bufferH)
+
+    const frame = (program: WebGLProgram) => {
+      gl.useProgram(program)
+      gl.uniform2f(this.uniform(program, 'uView'), bufferW / dpr, bufferH / dpr)
+      gl.uniform3f(this.uniform(program, 'uCamera'), ...camera)
+      gl.uniform1f(this.uniform(program, 'uDpr'), dpr)
+    }
+
+    frame(this.grid)
+    gl.uniform1f(this.uniform(this.grid, 'uStep'), gridStep)
+    gl.uniform3f(this.uniform(this.grid, 'uBg'), ...colors.bg)
+    gl.uniform3f(this.uniform(this.grid, 'uDot'), ...colors.dot)
+    gl.bindVertexArray(this.emptyVao)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+
+    if (this.count === 0) return
+    frame(this.rects)
+    gl.uniform3f(this.uniform(this.rects, 'uSurface'), ...colors.surface)
+    gl.uniform3f(this.uniform(this.rects, 'uHeader'), ...colors.header)
+    gl.uniform3f(this.uniform(this.rects, 'uBorder'), ...colors.border)
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture)
+    gl.bindVertexArray(this.vao)
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count)
+  }
+
+  private uniform(program: WebGLProgram, name: string): WebGLUniformLocation | null {
+    let known = this.uniforms.get(program)
+    if (!known) this.uniforms.set(program, (known = new Map()))
+    if (!known.has(name)) known.set(name, this.gl.getUniformLocation(program, name))
+    return known.get(name) ?? null
+  }
+
+  dispose(): void {
+    const { gl } = this
+    gl.deleteTexture(this.texture)
+    gl.deleteBuffer(this.buffer)
+    gl.deleteVertexArray(this.vao)
+    gl.deleteVertexArray(this.emptyVao)
+    gl.deleteProgram(this.grid)
+    gl.deleteProgram(this.rects)
+  }
+}

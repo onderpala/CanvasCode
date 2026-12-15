@@ -1,78 +1,275 @@
-import { useMemo, useState } from 'react'
-import type { FileNodeType } from '../canvas/FileNode'
-import { languageColor } from '../canvas/languages'
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from 'react'
+import { buildTree, FOLDER_HUES, type FolderTree } from '../canvas/folders'
+import { languageBadge, languageColor } from '../canvas/languages'
 import { selectTier, useApp } from '../store'
 
-interface ExplorerProps {
-  nodes: FileNodeType[]
-  onFocusNode: (id: string) => void
+export interface ExplorerFile {
+  id: string
+  name: string
+  path: string
+  folder: string
+  language: string
 }
 
-export function Explorer({ nodes, onFocusNode }: ExplorerProps) {
-  const [query, setQuery] = useState('')
-  const accents = useApp((s) => s.plugins['language-accents'])
+interface ExplorerProps {
+  files: ExplorerFile[]
+  selectedId: string | null
+  onFocusFile: (id: string) => void
+  onFocusFolder: (path: string) => void
+}
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    const list = q
-      ? nodes.filter(
-          (n) => n.data.name.toLowerCase().includes(q) || n.data.path.toLowerCase().includes(q),
-        )
-      : nodes
-    return [...list].sort((a, b) => a.data.name.localeCompare(b.data.name))
-  }, [nodes, query])
+type Row =
+  | { kind: 'folder'; key: string; depth: number; tree: FolderTree<ExplorerFile>; count: number; hue: number | null; open: boolean }
+  | { kind: 'file'; key: string; depth: number; file: ExplorerFile }
+
+const byName = (a: ExplorerFile, b: ExplorerFile) =>
+  a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+
+const countFiles = (tree: FolderTree<ExplorerFile>): number =>
+  tree.files.length + tree.children.reduce((sum, child) => sum + countFiles(child), 0)
+
+const folderPaths = (tree: FolderTree<ExplorerFile>): string[] => [
+  tree.path,
+  ...tree.children.flatMap(folderPaths),
+]
+
+/** The visible rows, top to bottom: subfolders first, then files, like VS Code. */
+function flatten(tree: FolderTree<ExplorerFile>, collapsed: ReadonlySet<string>): Row[] {
+  const rows: Row[] = []
+  const visit = (node: FolderTree<ExplorerFile>, depth: number, hue: number | null) => {
+    const open = !collapsed.has(node.path)
+    rows.push({ kind: 'folder', key: `d:${node.path}`, depth, tree: node, count: countFiles(node), hue, open })
+    if (!open) return
+    // Same colour rule as the folder areas on the board.
+    node.children.forEach((child, i) =>
+      visit(child, depth + 1, hue ?? (node.children.length > 1 ? i : null)),
+    )
+    for (const file of [...node.files].sort(byName)) {
+      rows.push({ kind: 'file', key: `f:${file.id}`, depth: depth + 1, file })
+    }
+  }
+  visit(tree, 0, null)
+  return rows
+}
+
+const NOTHING: ReadonlySet<string> = new Set()
+
+export const Explorer = memo(function Explorer({
+  files,
+  selectedId,
+  onFocusFile,
+  onFocusFolder,
+}: ExplorerProps) {
+  const [query, setQuery] = useState('')
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(NOTHING)
+  const [cursor, setCursor] = useState<string | null>(null)
+  const accents = useApp((s) => !!s.plugins['language-accents'])
+  const listRef = useRef<HTMLDivElement | null>(null)
+
+  const q = query.trim().toLowerCase()
+  const tree = useMemo(() => {
+    const matches = q
+      ? files.filter((f) => `${f.folder}/${f.name}`.toLowerCase().includes(q))
+      : files
+    return matches.length > 0 ? buildTree(matches) : null
+  }, [files, q])
+  // While filtering, every match is shown whatever was collapsed before.
+  const rows = useMemo(() => (tree ? flatten(tree, q ? NOTHING : collapsed) : []), [tree, collapsed, q])
+
+  // Selecting a file on the board opens its folders here and scrolls to it.
+  useEffect(() => {
+    const file = files.find((f) => f.id === selectedId)
+    if (!file) return
+    setCursor(`f:${file.id}`)
+    setCollapsed((prev) => {
+      const next = [...prev].filter((p) => p !== file.folder && !file.folder.startsWith(`${p}/`))
+      return next.length === prev.size ? prev : new Set(next)
+    })
+  }, [selectedId, files])
+
+  const rowElement = (key: string) =>
+    listRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)
+
+  // Once per selection: collapsing something else later must not scroll back.
+  const revealed = useRef<string | null>(null)
+  useEffect(() => {
+    if (revealed.current === selectedId) return
+    const row = selectedId && rowElement(`f:${selectedId}`)
+    if (row) row.scrollIntoView({ block: 'nearest' })
+    if (row || !selectedId) revealed.current = selectedId
+  }, [selectedId, rows])
+
+  const setOpen = (path: string, open: boolean) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      if (open) next.delete(path)
+      else next.add(path)
+      return next
+    })
+
+  const activate = (row: Row) => {
+    setCursor(row.key)
+    if (row.kind === 'file') onFocusFile(row.file.id)
+    else setOpen(row.tree.path, !row.open)
+  }
+
+  const current = Math.max(0, rows.findIndex((r) => r.key === cursor))
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    const row = rows[current]
+    if (!row) return
+    const go = (index: number) => {
+      const target = rows[Math.min(rows.length - 1, Math.max(0, index))]
+      setCursor(target.key)
+      rowElement(target.key)?.focus()
+    }
+    switch (e.key) {
+      case 'ArrowDown':
+        go(current + 1)
+        break
+      case 'ArrowUp':
+        go(current - 1)
+        break
+      case 'Home':
+        go(0)
+        break
+      case 'End':
+        go(rows.length - 1)
+        break
+      case 'ArrowRight':
+        if (row.kind === 'folder') {
+          if (row.open) go(current + 1)
+          else setOpen(row.tree.path, true)
+        }
+        break
+      case 'ArrowLeft':
+        if (row.kind === 'folder' && row.open && !q) setOpen(row.tree.path, false)
+        else {
+          const parent = rows.slice(0, current).map((r) => r.depth < row.depth).lastIndexOf(true)
+          if (parent >= 0) go(parent)
+        }
+        break
+      case 'Enter':
+      case ' ':
+        activate(row)
+        break
+      default:
+        return
+    }
+    e.preventDefault()
+  }
 
   return (
     <aside className="explorer" aria-label="Workspace explorer">
       <div className="panel-head">
         <span className="panel-head__title">Explorer</span>
-        <span className="panel-head__count">{nodes.length} files</span>
+        <span className="panel-head__count">{files.length} files</span>
+        <button
+          type="button"
+          className="explorer__collapse"
+          title="Collapse folders"
+          aria-label="Collapse folders"
+          disabled={!tree || !!q}
+          // The opened folder itself stays open, or the panel would look empty.
+          onClick={() => tree && setCollapsed(new Set(folderPaths(tree).slice(1)))}
+        >
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3">
+            <path d="M5 2.5h8.5V11M2.5 5H11v8.5H2.5zM4.8 9.25h3.9" />
+          </svg>
+        </button>
       </div>
       <div className="explorer__search">
         <input
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Filter files…"
-          aria-label="Filter files"
+          placeholder="Filter files and folders…"
+          aria-label="Filter files and folders"
         />
       </div>
-      <div className="explorer__list">
-        {filtered.map((node) => (
-          <ExplorerItem
-            key={node.id}
-            node={node}
-            accent={accents ? languageColor(node.data.language) : '#64748b'}
-            onFocus={onFocusNode}
-          />
+      <div className="explorer__list" role="tree" aria-label="Files" ref={listRef} onKeyDown={onKeyDown}>
+        {rows.map((row, i) => (
+          <div
+            key={row.key}
+            data-key={row.key}
+            role="treeitem"
+            aria-level={row.depth + 1}
+            aria-expanded={row.kind === 'folder' ? row.open : undefined}
+            aria-selected={row.kind === 'file' && row.file.id === selectedId}
+            tabIndex={i === current ? 0 : -1}
+            className={`explorer__row is-${row.kind}`}
+            style={{ '--depth': row.depth } as CSSProperties}
+            title={row.kind === 'file' ? row.file.path : row.tree.path}
+            onClick={() => activate(row)}
+          >
+            {row.kind === 'folder' ? (
+              <>
+                <svg className="explorer__chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
+                  <path d="m6 4 4 4-4 4" />
+                </svg>
+                <svg
+                  className="explorer__folder"
+                  viewBox="0 0 16 16"
+                  fill="currentColor"
+                  style={row.hue === null ? undefined : { color: FOLDER_HUES[row.hue % FOLDER_HUES.length] }}
+                  aria-hidden
+                >
+                  <path d="M1.5 4A1.5 1.5 0 0 1 3 2.5h3l1.5 1.7H13A1.5 1.5 0 0 1 14.5 5.7V12A1.5 1.5 0 0 1 13 13.5H3A1.5 1.5 0 0 1 1.5 12z" />
+                </svg>
+                <span className="explorer__name">{row.tree.label}</span>
+                <span className="explorer__count">{row.count}</span>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  className="explorer__locate"
+                  title="Show this folder on the canvas"
+                  aria-label={`Show ${row.tree.label} on the canvas`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onFocusFolder(row.tree.path)
+                  }}
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3">
+                    <circle cx="8" cy="8" r="4" />
+                    <path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3" />
+                  </svg>
+                </button>
+              </>
+            ) : (
+              <>
+                <span
+                  className="explorer__badge"
+                  style={accents ? { color: languageColor(row.file.language) } : undefined}
+                  aria-hidden
+                >
+                  {languageBadge(row.file.language)}
+                </span>
+                <span className="explorer__name">{row.file.name}</span>
+                <LiveMark id={row.file.id} />
+              </>
+            )}
+          </div>
         ))}
-        {filtered.length === 0 && <div className="explorer__empty">No files match “{query}”.</div>}
+        {rows.length === 0 && (
+          <div className="explorer__empty">
+            {q ? `Nothing matches “${query}”.` : 'Open a folder to see its files.'}
+          </div>
+        )}
       </div>
-      <div className="explorer__footer">Click a file to centre it on the canvas</div>
     </aside>
   )
-}
+})
 
-function ExplorerItem({
-  node,
-  accent,
-  onFocus,
-}: {
-  node: FileNodeType
-  accent: string
-  onFocus: (id: string) => void
-}) {
-  const tier = useApp(selectTier(node.id))
-  return (
-    <button
-      type="button"
-      className="explorer__item"
-      title={`${node.data.path} — tier: ${tier}`}
-      onClick={() => onFocus(node.id)}
-    >
-      <span className="explorer__dot" style={{ background: accent }} />
-      <span className="explorer__name">{node.data.name}</span>
-      <span className={`explorer__tier is-${tier}`}>{tier[0].toUpperCase()}</span>
-    </button>
-  )
+/** Subscribes alone, so a file going live does not re-render the whole tree. */
+function LiveMark({ id }: { id: string }) {
+  const live = useApp((s) => selectTier(id)(s) === 'live')
+  return live ? <span className="explorer__live" title="Open in a live editor" /> : null
 }

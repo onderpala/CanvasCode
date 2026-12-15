@@ -33,12 +33,13 @@ const MAX_BYTES = 400_000
 
 interface LoadedFile {
   path: string
+  folder: string
   name: string
   language: string
   content: string
 }
 
-async function walk(dir: string, acc: LoadedFile[]): Promise<void> {
+async function walk(dir: string, folder: string, acc: LoadedFile[]): Promise<void> {
   if (acc.length >= MAX_FILES) return
   let entries
   try {
@@ -52,7 +53,7 @@ async function walk(dir: string, acc: LoadedFile[]): Promise<void> {
     const full = path.join(dir, entry.name)
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue
-      await walk(full, acc)
+      await walk(full, `${folder}/${entry.name}`, acc)
       continue
     }
     if (!entry.isFile()) continue
@@ -65,6 +66,7 @@ async function walk(dir: string, acc: LoadedFile[]): Promise<void> {
         // Absolute path: models are keyed by path, so two folders that both
         // contain e.g. `src/index.ts` must not share one buffer.
         path: full,
+        folder,
         name: entry.name,
         language,
         content: await fs.readFile(full, 'utf8'),
@@ -80,7 +82,8 @@ ipcMain.handle('canvas:openFolder', async (): Promise<LoadedFile[]> => {
   if (result.canceled || result.filePaths.length === 0) return []
   const root = result.filePaths[0]
   const acc: LoadedFile[] = []
-  await walk(root, acc)
+  // basename is empty when the filesystem root itself is opened.
+  await walk(root, path.basename(root) || 'root', acc)
   return acc
 })
 
@@ -171,12 +174,26 @@ function buildMenu(win: BrowserWindow): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
+const WINDOW_CONTROLS: Record<string, (win: BrowserWindow) => void> = {
+  minimize: (win) => win.minimize(),
+  'toggle-maximize': (win) => (win.isMaximized() ? win.unmaximize() : win.maximize()),
+  close: (win) => win.close(),
+}
+
+ipcMain.on('window:control', (event, action: string) => {
+  const win = BrowserWindow.fromWebContents(event.sender)
+  if (win && Object.hasOwn(WINDOW_CONTROLS, action)) WINDOW_CONTROLS[action](win)
+})
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1600,
     height: 1000,
     backgroundColor: '#0f1115',
-    title: 'CanvasCode — zoom spike',
+    title: 'CanvasCode',
+    // The app's own menu bar is the title bar: it drags the window and holds the
+    // window buttons. macOS keeps its traffic lights, drawn over that bar.
+    ...(process.platform === 'darwin' ? { titleBarStyle: 'hidden' as const } : { frame: false }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.mjs'),
       contextIsolation: true,
@@ -184,7 +201,15 @@ function createWindow() {
     },
   })
 
+  // Never shown on Windows and Linux, but it has to exist: its accelerators are
+  // the app's keyboard shortcuts.
   buildMenu(win)
+  if (process.platform !== 'darwin') win.setMenuBarVisibility(false)
+
+  const reportMaximized = () => win.webContents.send('window:maximized', win.isMaximized())
+  win.on('maximize', reportMaximized)
+  win.on('unmaximize', reportMaximized)
+  win.webContents.on('did-finish-load', reportMaximized)
 
   if (DEV_URL) {
     void win.loadURL(DEV_URL)

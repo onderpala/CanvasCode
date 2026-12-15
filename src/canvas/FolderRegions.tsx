@@ -1,0 +1,155 @@
+import { memo, useEffect, useRef, type CSSProperties, type PointerEvent } from 'react'
+import { useStoreApi, ViewportPortal } from '@xyflow/react'
+import { FOLDER_HUES, type FolderRegion } from './folders'
+
+/** Pointer travel, in screen px, before a press on a folder name counts as a drag. */
+const DRAG_THRESHOLD = 4
+/** Folder names are re-laid out only after this much zoom, then once at rest. */
+const LABEL_STEP = 1.12
+const LABEL_SETTLE_MS = 100
+
+interface FolderRegionsProps {
+  regions: FolderRegion[]
+  onFocus: (region: FolderRegion) => void
+  onMove: (fileIds: string[], dx: number, dy: number) => void
+}
+
+/**
+ * Nested folder areas behind the file windows.
+ *
+ * Lives inside React Flow's transformed viewport, so panning costs nothing
+ * here. Zoom updates one CSS variable, which keeps folder names at a steady
+ * on-screen size until they run out of header to fill. That re-lays out every
+ * name, so it happens in steps rather than on each zoom frame.
+ */
+export const FolderRegions = memo(function FolderRegions({
+  regions,
+  onFocus,
+  onMove,
+}: FolderRegionsProps) {
+  const storeApi = useStoreApi()
+  const zoomRef = useRef(0)
+  const layerRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    let settle: number | undefined
+    const apply = () => {
+      window.clearTimeout(settle)
+      const zoom = storeApi.getState().transform[2]
+      if (zoom === zoomRef.current || !layerRef.current) return
+      zoomRef.current = zoom
+      layerRef.current.style.setProperty('--inv-zoom', String(1 / zoom))
+    }
+    apply()
+    const unsubscribe = storeApi.subscribe((s, prev) => {
+      const zoom = s.transform[2]
+      if (zoom === prev.transform[2]) return
+      const ratio = zoom / zoomRef.current
+      if (ratio > LABEL_STEP || ratio < 1 / LABEL_STEP) {
+        apply()
+      } else {
+        window.clearTimeout(settle)
+        settle = window.setTimeout(apply, LABEL_SETTLE_MS)
+      }
+    })
+    return () => {
+      window.clearTimeout(settle)
+      unsubscribe()
+    }
+  }, [storeApi])
+
+  return (
+    <ViewportPortal>
+      <div
+        className="folder-regions"
+        ref={(el) => {
+          layerRef.current = el
+          if (el) {
+            zoomRef.current = storeApi.getState().transform[2]
+            el.style.setProperty('--inv-zoom', String(1 / zoomRef.current))
+          }
+        }}
+      >
+        {regions.map((region) => (
+          <Region key={region.path} region={region} onFocus={onFocus} onMove={onMove} />
+        ))}
+      </div>
+    </ViewportPortal>
+  )
+})
+
+function Region({
+  region,
+  onFocus,
+  onMove,
+}: {
+  region: FolderRegion
+  onFocus: FolderRegionsProps['onFocus']
+  onMove: FolderRegionsProps['onMove']
+}) {
+  const storeApi = useStoreApi()
+  const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null)
+  // A drag ends in a click event too; this tells the two apart while leaving
+  // keyboard activation (Enter / Space) working through the same handler.
+  const suppressClick = useRef(false)
+
+  const onPointerDown = (e: PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0) return
+    e.currentTarget.setPointerCapture(e.pointerId)
+    suppressClick.current = false
+    drag.current = { x: e.clientX, y: e.clientY, moved: false }
+  }
+
+  const onPointerMove = (e: PointerEvent<HTMLButtonElement>) => {
+    const d = drag.current
+    if (!d) return
+    const dx = e.clientX - d.x
+    const dy = e.clientY - d.y
+    if (!d.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
+    const zoom = storeApi.getState().transform[2]
+    drag.current = { x: e.clientX, y: e.clientY, moved: true }
+    suppressClick.current = true
+    onMove(region.fileIds, dx / zoom, dy / zoom)
+  }
+
+  const endDrag = () => {
+    drag.current = null
+  }
+
+  const count = region.fileIds.length
+  return (
+    <div
+      className="folder-region"
+      data-root={region.hue === null || undefined}
+      data-folder={region.path}
+      style={
+        {
+          transform: `translate(${region.x}px, ${region.y}px)`,
+          width: region.width,
+          height: region.height,
+          '--hue': region.hue === null ? undefined : FOLDER_HUES[region.hue % FOLDER_HUES.length],
+          '--folder-header': `${region.header}px`,
+        } as CSSProperties
+      }
+    >
+      <button
+        type="button"
+        className="folder-region__label nopan nodrag"
+        title={`${region.path}\nClick to zoom to this folder, drag to move it`}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onClick={() => {
+          if (suppressClick.current) suppressClick.current = false
+          else onFocus(region)
+        }}
+      >
+        <span className="folder-region__name">{region.label}</span>
+        <span className="folder-region__count">
+          {count} {count === 1 ? 'file' : 'files'}
+        </span>
+      </button>
+    </div>
+  )
+}

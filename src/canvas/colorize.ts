@@ -1,4 +1,5 @@
 import { monaco } from '../monaco/setup'
+import { HEADER_HEIGHT } from './languages'
 
 /**
  * Cached bitmap snapshots for the mid-zoom tier.
@@ -77,7 +78,7 @@ function resolveTokenStyle(className: string): TokenStyle {
 }
 
 /** Parse colorize's `<span><span class="mtkN">…</span>…</span><br>` HTML into styled runs. */
-function htmlToRuns(html: string): Run[][] {
+function htmlToRuns(html: string, maxLines = PREVIEW_LINES): Run[][] {
   const doc = new DOMParser().parseFromString(html, 'text/html')
   const lines: Run[][] = []
 
@@ -98,7 +99,7 @@ function htmlToRuns(html: string): Run[][] {
       }
     }
     lines.push(line)
-    if (lines.length >= PREVIEW_LINES) break
+    if (lines.length >= maxLines) break
   }
 
   return lines
@@ -124,6 +125,11 @@ async function buildSnapshot(
   const ctx = canvas.getContext('2d')
   if (!ctx) return canvas
 
+  drawRuns(ctx, lines, width, height)
+  return canvas
+}
+
+function drawRuns(ctx: CanvasRenderingContext2D, lines: Run[][], width: number, height: number) {
   ctx.textBaseline = 'middle'
   const maxLines = Math.min(lines.length, Math.ceil(height / LINE_HEIGHT))
   for (let i = 0; i < maxLines; i++) {
@@ -139,7 +145,84 @@ async function buildSnapshot(
       if (x > width) break // the rest is clipped by the canvas anyway
     }
   }
-  return canvas
+}
+
+export interface CardPaint {
+  name: string
+  source: string
+  language: string
+  width: number
+  height: number
+  light: boolean
+  metrics: boolean
+  texWidth: number
+  texHeight: number
+}
+
+let cardCanvas: HTMLCanvasElement | null = null
+
+/**
+ * Text of a whole file card (name plus the code that fits) on a transparent
+ * background, for the WebGL scene. The shader draws everything else.
+ *
+ * Returns one shared canvas: upload it before painting the next card.
+ */
+export async function paintCard(card: CardPaint): Promise<HTMLCanvasElement> {
+  const maxLines = Math.ceil((card.height - HEADER_HEIGHT) / LINE_HEIGHT)
+  const source = firstLines(card.source, maxLines)
+  const html = await monaco.editor.colorize(source, card.language, { tabSize: 2 })
+  const lines = htmlToRuns(html, maxLines)
+
+  cardCanvas ??= document.createElement('canvas')
+  cardCanvas.width = card.texWidth
+  cardCanvas.height = card.texHeight
+  const ctx = cardCanvas.getContext('2d', { willReadFrequently: true })!
+  ctx.scale(card.texWidth / card.width, card.texHeight / card.height)
+
+  ctx.textBaseline = 'middle'
+  ctx.font = FONT
+  let nameWidth = card.width - 30
+  if (card.metrics) {
+    const label = `${countLines(card.source)} ln · ${formatCount(card.source.length)} ch`
+    ctx.fillStyle = card.light ? '#6d6758' : '#8b9ab4'
+    ctx.textAlign = 'right'
+    ctx.fillText(label, card.width - 8, HEADER_HEIGHT / 2 + 1)
+    ctx.textAlign = 'left'
+    nameWidth -= ctx.measureText(label).width + 8
+  }
+  ctx.fillStyle = card.light ? '#222838' : '#e9effa'
+  ctx.fillText(ellipsize(ctx, card.name, nameWidth), 22, HEADER_HEIGHT / 2 + 1)
+
+  ctx.translate(0, HEADER_HEIGHT)
+  drawRuns(ctx, lines, card.width, card.height - HEADER_HEIGHT)
+  return cardCanvas
+}
+
+/** Without splitting the whole file, which may be hundreds of kilobytes. */
+function firstLines(text: string, count: number): string {
+  let end = -1
+  for (let i = 0; i < count; i++) {
+    end = text.indexOf('\n', end + 1)
+    if (end < 0) return text
+  }
+  return text.slice(0, end)
+}
+
+function ellipsize(ctx: CanvasRenderingContext2D, text: string, width: number): string {
+  if (ctx.measureText(text).width <= width) return text
+  let cut = text
+  while (cut && ctx.measureText(`${cut}…`).width > width) cut = cut.slice(0, -1)
+  return `${cut}…`
+}
+
+export function countLines(text: string): number {
+  let lines = 1
+  for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) lines++
+  return lines
+}
+
+export function formatCount(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
 }
 
 /** Synchronous cache lookup, so a re-mounted preview can paint on its first render. */

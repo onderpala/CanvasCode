@@ -1,3 +1,6 @@
+/** Title bar of a file window, in canvas units. */
+export const HEADER_HEIGHT = 26
+
 export const LANGUAGE_COLORS: Record<string, string> = {
   typescript: '#3b82f6',
   javascript: '#eab308',
@@ -14,4 +17,21 @@ export const DEFAULT_LANGUAGE_COLOR = '#64748b'
 
 export function languageColor(language: string): string {
   return LANGUAGE_COLORS[language] ?? DEFAULT_LANGUAGE_COLOR
+}
+
+/** Two-letter-ish marks for file lists, in the language's own colour. */
+const LANGUAGE_BADGES: Record<string, string> = {
+  typescript: 'TS',
+  javascript: 'JS',
+  css: '#',
+  json: '{}',
+  html: '<>',
+  markdown: 'M',
+  python: 'PY',
+  rust: 'RS',
+  go: 'GO',
+}
+
+export function languageBadge(language: string): string {
+  return LANGUAGE_BADGES[language] ?? '·'
 }

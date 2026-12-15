@@ -3,10 +3,9 @@ import { useStore, type ReactFlowState } from '@xyflow/react'
 import { useApp } from '../store'
 import { editorPool, newOwnerKey } from './editorPool'
 import { getModel } from './models'
+import { HEADER_HEIGHT } from './languages'
 import { scheduleCanvasWork, type WorkHandle } from './workQueue'
 import type { FileNodeData } from './FileNode'
-
-const HEADER_HEIGHT = 26
 
 /**
  * `overlay` mode: live editors live *outside* React Flow's transformed viewport,
