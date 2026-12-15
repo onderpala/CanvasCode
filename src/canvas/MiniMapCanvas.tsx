@@ -48,7 +48,11 @@ export function MiniMapCanvas() {
     const drawTiles = () => {
       const ctx = tileCtx
       const { nodes } = useBoard.getState()
-      if (nodes.length === 0) return
+      ctx.clearRect(0, 0, W, H)
+      if (nodes.length === 0) {
+        mappingRef.current = null
+        return
+      }
 
       let minX = Infinity
       let minY = Infinity
@@ -78,7 +82,6 @@ export function MiniMapCanvas() {
       const light = app.theme === 'light'
       const accentsOn = !!app.plugins['language-accents']
 
-      ctx.clearRect(0, 0, W, H)
       ctx.fillStyle = light ? '#f8f4ea' : '#111824'
       ctx.fillRect(0, 0, W, H)
 
@@ -105,6 +108,7 @@ export function MiniMapCanvas() {
         drawTiles()
       }
       const mapping = mappingRef.current
+      ctx.clearRect(0, 0, W, H)
       if (!mapping) return
       const { ox, oy, scale, offX, offY } = mapping
       const toX = (x: number) => offX + (x - ox) * scale

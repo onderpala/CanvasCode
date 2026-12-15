@@ -14,9 +14,20 @@ interface ToolbarProps {
   fileCount: number
   /** Files found in the opened folder, when that is more than the board shows. */
   totalFiles: number
+  hiddenCount: number
+  onShowHidden: () => void
 }
 
-export function Toolbar({ onOpenFolder, onReset, onSelfTest, loading, fileCount, totalFiles }: ToolbarProps) {
+export function Toolbar({
+  onOpenFolder,
+  onReset,
+  onSelfTest,
+  loading,
+  fileCount,
+  totalFiles,
+  hiddenCount,
+  onShowHidden,
+}: ToolbarProps) {
   const mode = useApp((s) => s.mode)
   const setMode = useApp((s) => s.setMode)
   const poolMax = useApp((s) => s.poolMax)
@@ -90,6 +101,11 @@ export function Toolbar({ onOpenFolder, onReset, onSelfTest, loading, fileCount,
           ? `${fileCount.toLocaleString('en')} of ${totalFiles.toLocaleString('en')} files`
           : `${fileCount.toLocaleString('en')} files`}
       </span>
+      {hiddenCount > 0 && (
+        <button className="toolbar__hidden" onClick={onShowHidden} title="Show all hidden files (Shift+H)">
+          {hiddenCount.toLocaleString('en')} hidden <span>Show all</span>
+        </button>
+      )}
       <button
         className="toolbar__button"
         onClick={onSelfTest}

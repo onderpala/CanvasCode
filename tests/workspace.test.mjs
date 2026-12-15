@@ -88,6 +88,13 @@ for (const git of [true, false]) {
     assert.equal(await workspace.changedSince(a.path, mtimeMs), false)
     await changes({ changed: [], removed: [] })
     assert.equal(workspace.canWrite(path.join(temp, 'elsewhere.ts')), false)
+
+    const name = path.basename(root)
+    assert.equal(workspace.folderPath(name), root)
+    assert.equal(workspace.folderPath(`${name}/src/deep`), path.join(root, 'src', 'deep'))
+    for (const bad of ['other/src', `${name}/../x`, `${name}/`, `${name}/a\\..\\..`]) {
+      assert.equal(workspace.folderPath(bad), null)
+    }
   })
 }
 

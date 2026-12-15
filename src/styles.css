@@ -1620,3 +1620,95 @@ body {
   border: 1.5px solid var(--warn);
   border-radius: 50%;
 }
+
+/* --- Hiding files and the right-click menu -------------------------------- */
+
+.context-menu {
+  position: fixed;
+  min-width: 200px;
+  max-width: 340px;
+  outline: none;
+}
+
+.context-menu .menubar__item:focus-visible {
+  outline: none;
+  background: var(--accent-soft);
+}
+
+/* The title bar swallows clicks, including the one that should close the menu. */
+body:has(.context-menu) .menubar {
+  -webkit-app-region: no-drag;
+}
+
+.explorer__eye {
+  display: none;
+  flex: none;
+  padding: 3px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.explorer__eye svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+.explorer__row:is(:hover, :focus-visible, .is-hidden) .explorer__eye {
+  display: block;
+}
+
+.explorer__eye:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.explorer__row.is-hidden :is(.explorer__name, .explorer__badge, .explorer__folder, .explorer__count) {
+  opacity: 0.45;
+}
+
+.toolbar__hidden {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.toolbar__hidden span {
+  margin-left: 4px;
+  color: var(--accent-text);
+}
+
+.toolbar__hidden:hover {
+  border-color: var(--accent-soft-border);
+  background: var(--accent-soft);
+}
+
+.board-empty {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.board-empty p {
+  margin: 0;
+}
+
+.board-empty button {
+  pointer-events: auto;
+}

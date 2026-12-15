@@ -186,20 +186,38 @@ function packRows(blocks: Block[], maxWidth: number): Block {
   }
 }
 
+/**
+ * Colour of every folder. Worked out from all files, hidden ones too, so hiding
+ * one folder does not recolour the others.
+ */
+export function folderHues(items: Array<{ folder: string }>): ReadonlyMap<string, number | null> {
+  const hues = new Map<string, number | null>()
+  const visit = (tree: FolderTree<unknown>, hue: number | null) => {
+    hues.set(tree.path, hue)
+    // Colours start at the first level that actually branches; otherwise a
+    // repo whose code all sits under `src` would be one single colour.
+    tree.children.forEach((child, i) => visit(child, hue ?? (tree.children.length > 1 ? i : null)))
+  }
+  visit(buildTree(items), null)
+  return hues
+}
+
 /** Parents come before their children, so painting in order nests correctly. */
-export function computeFolderRegions(items: Array<FolderItem & Rect>): FolderRegion[] {
+export function computeFolderRegions(
+  items: Array<FolderItem & Rect>,
+  hues: ReadonlyMap<string, number | null>,
+): FolderRegion[] {
   const regions: FolderRegion[] = []
 
   const visit = (
     tree: FolderTree<FolderItem & Rect>,
     depth: number,
-    hue: number | null,
   ): FolderRegion => {
     const region: FolderRegion = {
       path: tree.path,
       label: tree.label,
       depth,
-      hue,
+      hue: hues.get(tree.path) ?? null,
       header: 0,
       fileIds: tree.files.map((f) => f.id),
       x: 0,
@@ -209,10 +227,8 @@ export function computeFolderRegions(items: Array<FolderItem & Rect>): FolderReg
     }
     regions.push(region)
     const inner: Rect[] = [...tree.files]
-    tree.children.forEach((child, i) => {
-      // Colours start at the first level that actually branches; otherwise a
-      // repo whose code all sits under `src` would be one single colour.
-      const r = visit(child, depth + 1, hue ?? (tree.children.length > 1 ? i : null))
+    tree.children.forEach((child) => {
+      const r = visit(child, depth + 1)
       inner.push(r)
       region.fileIds.push(...r.fileIds)
     })
@@ -229,7 +245,7 @@ export function computeFolderRegions(items: Array<FolderItem & Rect>): FolderReg
     return region
   }
 
-  if (items.length > 0) visit(buildTree(items), 0, null)
+  if (items.length > 0) visit(buildTree(items), 0)
   return regions
 }
 

@@ -10,6 +10,7 @@ import {
 import { flushSync } from 'react-dom'
 import { buildTree, FOLDER_HUES, type FolderTree } from '../canvas/folders'
 import { languageBadge, languageColor } from '../canvas/languages'
+import type { Target } from '../canvas/visibility'
 import { selectTier, useApp } from '../store'
 
 export interface ExplorerFile {
@@ -23,6 +24,9 @@ export interface ExplorerFile {
 interface ExplorerProps {
   files: ExplorerFile[]
   selectedId: string | null
+  /** Files not shown on the canvas; they stay listed here. */
+  hidden: ReadonlySet<string>
+  onSetHidden: (targets: Target[], hidden: boolean) => void
   onFocusFile: (id: string) => void
   onFocusFolder: (path: string) => void
 }
@@ -69,6 +73,8 @@ const NOTHING: ReadonlySet<string> = new Set()
 export const Explorer = memo(function Explorer({
   files,
   selectedId,
+  hidden,
+  onSetHidden,
   onFocusFile,
   onFocusFolder,
 }: ExplorerProps) {
@@ -88,6 +94,24 @@ export const Explorer = memo(function Explorer({
   }, [files, q])
   // While filtering, every match is shown whatever was collapsed before.
   const rows = useMemo(() => (tree ? flatten(tree, q ? NOTHING : collapsed) : []), [tree, collapsed, q])
+
+  /** Folders with at least one file on the canvas; null when nothing is hidden. */
+  const shownFolders = useMemo(() => {
+    if (hidden.size === 0) return null
+    const paths = new Set<string>()
+    for (const { id, folder } of files) {
+      if (hidden.has(id)) continue
+      for (let end = folder.length; end > 0; end = folder.lastIndexOf('/', end - 1)) paths.add(folder.slice(0, end))
+    }
+    return paths
+  }, [files, hidden])
+  const isHidden = (row: Row) =>
+    row.kind === 'file' ? hidden.has(row.file.id) : !!shownFolders && !shownFolders.has(row.tree.path)
+  const toggleHidden = (row: Row) =>
+    onSetHidden(
+      [row.kind === 'file' ? { kind: 'file', file: row.file } : { kind: 'folder', path: row.tree.path }],
+      !isHidden(row),
+    )
 
   // Selecting a file on the board opens its folders here and scrolls to it.
   useEffect(() => {
@@ -156,7 +180,7 @@ export const Explorer = memo(function Explorer({
 
   const onKeyDown = (e: KeyboardEvent) => {
     const row = rows[current]
-    if (!row) return
+    if (!row || e.ctrlKey || e.metaKey || e.altKey) return
     const go = (index: number) => {
       const to = Math.min(rows.length - 1, Math.max(0, index))
       const { key } = rows[to]
@@ -193,6 +217,11 @@ export const Explorer = memo(function Explorer({
       case 'Enter':
       case ' ':
         activate(row)
+        break
+      case 'h':
+        // Not the canvas shortcut too, which would hide the selected cards.
+        toggleHidden(row)
+        e.stopPropagation()
         break
       default:
         return
@@ -241,10 +270,11 @@ export const Explorer = memo(function Explorer({
             tabIndex={first + i === current ? 0 : -1}
             aria-posinset={first + i + 1}
             aria-setsize={rows.length}
-            className={`explorer__row is-${row.kind}`}
+            className={`explorer__row is-${row.kind}${isHidden(row) ? ' is-hidden' : ''}`}
             style={{ '--depth': row.depth } as CSSProperties}
             title={row.kind === 'file' ? row.file.path : row.tree.path}
             onClick={() => activate(row)}
+            onContextMenu={() => setCursor(row.key)}
           >
             {row.kind === 'folder' ? (
               <>
@@ -292,6 +322,23 @@ export const Explorer = memo(function Explorer({
                 <FileMarks file={row.file} />
               </>
             )}
+            <button
+              type="button"
+              tabIndex={-1}
+              className="explorer__eye"
+              title={isHidden(row) ? 'Show on the canvas' : 'Hide from the canvas'}
+              aria-label={`${isHidden(row) ? 'Show' : 'Hide'} ${row.kind === 'file' ? row.file.name : row.tree.label}`}
+              onClick={(e) => {
+                e.stopPropagation()
+                toggleHidden(row)
+              }}
+            >
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
+                <path d="M1.5 8S4 3.8 8 3.8 14.5 8 14.5 8 12 12.2 8 12.2 1.5 8 1.5 8Z" />
+                <circle cx="8" cy="8" r="1.9" />
+                {isHidden(row) && <path d="m2.5 13.5 11-11" />}
+              </svg>
+            </button>
           </div>
         ))}
         <div style={{ height: Math.max(0, rows.length - first - shown.length) * ROW_HEIGHT }} />

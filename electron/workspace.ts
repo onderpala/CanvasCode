@@ -360,6 +360,13 @@ export class Workspace {
 
   // --- Saving ---------------------------------------------------------------
 
+  /** Full path of a folder on the board ('name/src/ui'), or null if it is not in this one. */
+  folderPath(folder: string): string | null {
+    const [name, ...rest] = folder.split('/')
+    if (name !== this.name || rest.some((part) => !part || part === '..' || part.includes('\\'))) return null
+    return path.join(this.root, ...rest)
+  }
+
   canWrite(full: string): boolean {
     return this.writable.has(full)
   }

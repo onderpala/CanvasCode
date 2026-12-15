@@ -15,6 +15,11 @@ contextBridge.exposeInMainWorld('canvas', {
       ipcRenderer.removeListener('workspace:changes', listener)
     }
   },
+  /** Show a file, or open a folder, in the system's file manager. */
+  reveal: (target: { path: string } | { folder: string }): Promise<void> =>
+    ipcRenderer.invoke('workspace:reveal', target),
+  editText: (command: 'cut' | 'copy' | 'paste' | 'selectAll'): void =>
+    ipcRenderer.send('text:command', command),
   windowControl: (action: 'minimize' | 'toggle-maximize' | 'close'): void =>
     ipcRenderer.send('window:control', action),
   onMaximizedChange: (callback: (maximized: boolean) => void): (() => void) => {

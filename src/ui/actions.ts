@@ -5,6 +5,8 @@ export type AppAction =
   | 'save-all'
   | 'save-all-and-close'
   | 'tidy'
+  | 'hide-selected'
+  | 'show-hidden'
   | 'quit'
   | 'toggle-explorer'
   | 'toggle-chat'

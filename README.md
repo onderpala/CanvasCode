@@ -174,6 +174,14 @@ The window is laid out as an application shell around the canvas:
   all. Changes made by other programs appear on the board as they happen; a file
   with unsaved edits keeps them, and saving asks before overwriting. *Canvas →
   Tidy Up Board* puts everything back in folder order.
+- **Hiding files** — hide a file or a whole folder from the right-click menu, the
+  eye in the Explorer, or `H` for the selected cards. Hidden files stay in the
+  Explorer, dimmed, and keep their place and unsaved edits; clicking one brings
+  it back. Files added later to a hidden folder are hidden too. *Show Only This*
+  hides everything else, `Shift+H` shows everything. Reopening a folder starts
+  with nothing hidden.
+- **Right-click menus** — on cards, folders, live editors, empty canvas,
+  Explorer rows, text fields, chat messages and the bars around them.
 - **Folder regions** — opening a folder lays its files out by directory and
   draws every folder as a nested, tinted area (one hue per branch).
   Click a folder name to zoom to it, drag the name to move everything inside.
@@ -197,6 +205,8 @@ electron/main.ts          window, native menu, IPC, app:// protocol for prod
 electron/workspace.ts     opened folder: listing, watching, saving
 src/workspace.ts          page side of the same: saving, taking over disk changes
 src/canvas/board.ts       all nodes on the board, and which ones are mounted
+src/canvas/visibility.ts  which files are hidden, as rules on folders and files
+src/ui/contextMenus.ts    what each right-click menu offers
 electron/preload.ts       canvas.openFolder + menu action bridge
 src/monaco/setup.ts       worker wiring, theme, diagnostics off
 src/canvas/editorPool.ts  the N-instance pool

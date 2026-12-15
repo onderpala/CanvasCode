@@ -76,6 +76,11 @@ class EditorPool {
     return this.slots.find((s) => s.editor.hasTextFocus())?.editor.getModel() ?? null
   }
 
+  /** Focus the editor `element` belongs to, if it is in one. */
+  focusAt(element: Element): void {
+    this.slots.find((s) => s.dom.contains(element))?.editor.focus()
+  }
+
   /** Every editor currently assigned to a node — used by the hit-test check. */
   owned(): Array<{ owner: string; editor: monaco.editor.IStandaloneCodeEditor }> {
     const out: Array<{ owner: string; editor: monaco.editor.IStandaloneCodeEditor }> = []

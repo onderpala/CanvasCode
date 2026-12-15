@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent,
   type PointerEvent,
 } from 'react'
 import {
@@ -30,6 +31,17 @@ import { ChatPanel, type ChatMessage } from './ui/ChatPanel'
 import { PluginsPanel } from './ui/PluginsPanel'
 import { ShortcutsModal } from './ui/ShortcutsModal'
 import type { AppAction } from './ui/actions'
+import { ContextMenu, type ContextMenuState } from './ui/ContextMenu'
+import {
+  boardMenu,
+  filesMenu,
+  folderMenu,
+  messageMenu,
+  panelsMenu,
+  textMenu,
+  type BoardOps,
+  type TextCommand,
+} from './ui/contextMenus'
 import { generateNodes } from './sample/generate'
 import { selectGpu, useApp } from './store'
 import { editorPool } from './canvas/editorPool'
@@ -52,9 +64,10 @@ import { NodeActionsContext } from './canvas/nodeActions'
 import { applyMonacoTheme } from './monaco/theme'
 import { MiniMapCanvas } from './canvas/MiniMapCanvas'
 import { FolderRegions } from './canvas/FolderRegions'
-import { computeFolderRegions, findFreeSpot, type FolderItem, type FolderRegion, type Rect } from './canvas/folders'
-import { nodeAt, nodeHeight, nodeWidth, useBoard } from './canvas/board'
-import { placeByFolder } from './canvas/placeByFolder'
+import { computeFolderRegions, findFreeSpot, folderHues, type FolderRegion } from './canvas/folders'
+import { hiddenIds, NO_RULES, onlyShowing, withHidden, type HideRules, type Target } from './canvas/visibility'
+import { nodeAt, useBoard } from './canvas/board'
+import { byPath, layoutNodes, placeByFolder, placeReturning, toItem } from './canvas/placeByFolder'
 import { SceneLayer } from './canvas/SceneLayer'
 import { GridBackground } from './canvas/GridBackground'
 import { scheduleCanvasWork } from './canvas/workQueue'
@@ -67,6 +80,8 @@ interface CanvasBridge {
   saveFile: (file: { path: string; content: string; mtimeMs: number }) => Promise<SaveResult>
   reportUnsaved: (count: number) => void
   onWorkspaceChanges: (callback: (changes: WorkspaceChanges) => void) => () => void
+  reveal: (target: { path: string } | { folder: string }) => Promise<void>
+  editText: (command: TextCommand) => void
   windowControl?: (action: 'minimize' | 'toggle-maximize' | 'close') => void
   onMaximizedChange?: (callback: (maximized: boolean) => void) => () => void
   onMenuAction?: (callback: (action: string) => void) => () => void
@@ -97,20 +112,6 @@ function newId(): string {
     : `${Date.now()}-${Math.random().toString(16).slice(2)}`
 }
 
-const toItem = (n: FileNodeType): FolderItem & Rect => ({
-  id: n.id,
-  folder: n.data.folder,
-  x: n.position.x,
-  y: n.position.y,
-  width: nodeWidth(n),
-  height: nodeHeight(n),
-})
-
-const regionsOf = (nodes: FileNodeType[]) => computeFolderRegions(nodes.map(toItem))
-
-const byPath = (a: { path: string }, b: { path: string }) =>
-  a.path.localeCompare(b.path, undefined, { numeric: true })
-
 let fileSeq = 0
 
 /** Canvas node for a file on disk, not yet placed. */
@@ -123,6 +124,7 @@ function applyChanges(
   nodes: FileNodeType[],
   changes: WorkspaceChanges,
   kept: ReadonlySet<string>,
+  unplaced: ReadonlySet<string>,
 ): FileNodeType[] {
   const changed = new Map(changes.changed.map((file) => [file.path, file]))
   const removed = new Set(changes.removed.filter((path) => !changed.has(path) && !kept.has(path)))
@@ -137,7 +139,8 @@ function applyChanges(
   for (const file of [...changed.values()].sort(byPath)) {
     const item = fileItem(file)
     const [node] = placeByFolder([item])
-    next.push({ ...node, position: findFreeSpot(file.folder, item.data, next.map(toItem)) })
+    const others = next.filter((n) => !unplaced.has(n.id)).map(toItem)
+    next.push({ ...node, position: findFreeSpot(file.folder, item.data, others) })
   }
   return next
 }
@@ -204,14 +207,35 @@ export default function App() {
     }
   }, [poolMax])
 
+  // --- Hidden files. They stay in `nodes`, with their place and unsaved edits.
+  const explorerFiles = useExplorerFiles(nodes)
+  const filesRef = useRef(explorerFiles)
+  filesRef.current = explorerFiles
+  const [rules, setRules] = useState<HideRules>(NO_RULES)
+  const rulesRef = useRef(rules)
+  rulesRef.current = rules
+  const hidden = useMemo(() => hiddenIds(rules, explorerFiles), [rules, explorerFiles])
+  const hiddenRef = useRef(hidden)
+  hiddenRef.current = hidden
+  const visible = useMemo(
+    () => (hidden.size > 0 ? nodes.filter((n) => !hidden.has(n.id)) : nodes),
+    [nodes, hidden],
+  )
+  const visibleNow = useCallback(() => nodesRef.current.filter((n) => !hiddenRef.current.has(n.id)), [])
+  /** Where the last automatic layout put the cards, and what it left out. */
+  const layoutRef = useRef<{ positions: ReturnType<typeof layoutNodes>; unplaced: ReadonlySet<string> }>({
+    positions: new Map(),
+    unplaced: new Set(),
+  })
+
   // Before paint, so the GPU canvas draws moved cards in the same frame.
-  useLayoutEffect(() => useBoard.setState({ nodes }), [nodes])
+  useLayoutEffect(() => useBoard.setState({ nodes: visible }), [visible])
 
   const mounted = useBoard((s) => s.mounted)
   const hovered = useBoard((s) => s.hovered)
   const flowNodes = useMemo(
-    () => (mounted ? nodes.filter((n) => mounted.has(n.id) || n.id === hovered || n.selected) : nodes),
-    [nodes, mounted, hovered],
+    () => (mounted ? visible.filter((n) => mounted.has(n.id) || n.id === hovered || n.selected) : visible),
+    [visible, mounted, hovered],
   )
 
   /** On a large board seen from afar, make the card under the pointer interactive. */
@@ -236,11 +260,12 @@ export default function App() {
     [setEdges],
   )
 
-  const regions = useMemo(() => regionsOf(nodes), [nodes])
+  const hues = useMemo(() => folderHues(explorerFiles), [explorerFiles])
+  const regions = useMemo(() => computeFolderRegions(visible.map(toItem), hues), [visible, hues])
 
   /** Frame the whole board, folder outlines included (fitView only knows nodes). */
   const fitBoard = useCallback((board: FileNodeType[], duration = 250) => {
-    const [root] = regionsOf(board)
+    const [root] = computeFolderRegions(board.map(toItem), new Map())
     if (root) void flowRef.current?.fitBounds(root, { padding: FIT_PADDING, duration })
   }, [])
 
@@ -260,6 +285,62 @@ export default function App() {
       )
     },
     [setNodes],
+  )
+
+  const applyRules = useCallback(
+    (next: HideRules) => {
+      const before = hiddenRef.current
+      const after = hiddenIds(next, filesRef.current)
+      const returning = new Set([...before].filter((id) => !after.has(id)))
+      // A hidden card must not stay selected, or shortcuts would still act on it.
+      let board = nodesRef.current.map((n) => (n.selected && after.has(n.id) ? { ...n, selected: false } : n))
+      const { positions, unplaced } = layoutRef.current
+      const placed = placeReturning(
+        board.filter((n) => !after.has(n.id)),
+        returning,
+        unplaced,
+        positions,
+      )
+      if (placed.positions.size > 0) {
+        board = board.map((n) => ({ ...n, position: placed.positions.get(n.id) ?? n.position }))
+      }
+      layoutRef.current = {
+        positions: placed.relaid ? placed.positions : positions,
+        unplaced: new Set([...unplaced].filter((id) => !returning.has(id))),
+      }
+      // Right away, for callers that go on to zoom to what they just showed.
+      nodesRef.current = board
+      hiddenRef.current = after
+      rulesRef.current = next
+      setNodes(board)
+      setRules(next)
+    },
+    [setNodes],
+  )
+
+  const setHidden = useCallback(
+    (targets: Target[], hide: boolean) => applyRules(withHidden(rulesRef.current, targets, hide)),
+    [applyRules],
+  )
+
+  const showOnly = useCallback(
+    (targets: Target[]) => {
+      applyRules(onlyShowing(targets))
+      fitBoard(visibleNow())
+    },
+    [applyRules, fitBoard, visibleNow],
+  )
+
+  /** A new board: everything on it is visible and where the layout put it. */
+  const startBoard = useCallback(
+    (board: FileNodeType[]) => {
+      layoutRef.current = { positions: new Map(board.map((n) => [n.id, n.position])), unplaced: new Set() }
+      setRules(NO_RULES)
+      setNodes(board)
+      setEdges([])
+      fitBoard(board)
+    },
+    [setNodes, setEdges, fitBoard],
   )
 
   const openFolder = useCallback(async () => {
@@ -283,30 +364,25 @@ export default function App() {
       clearPreviewSnapshots()
       trackFolder(opened.files)
       const board = placeByFolder(opened.files.sort(byPath).map(fileItem))
-      setNodes(board)
-      setEdges([])
+      startBoard(board)
       setTotalFiles(opened.total)
       notify(describeFolder(opened))
-      fitBoard(board)
     } catch (error) {
       notify(`Could not open the folder: ${error instanceof Error ? error.message : error}`)
     } finally {
       setLoading(false)
     }
-  }, [setNodes, setEdges, fitBoard])
+  }, [startBoard])
 
   const reset = useCallback(async () => {
     if (window.canvas && !(await window.canvas.closeFolder())) return
     resetModels()
     clearPreviewSnapshots()
     trackFolder([])
-    const board = generateNodes()
-    setNodes(board)
-    setEdges([])
+    startBoard(generateNodes())
     setTotalFiles(0)
     useApp.getState().notify(null)
-    fitBoard(board)
-  }, [setNodes, setEdges, fitBoard])
+  }, [startBoard])
 
   // Files edited, added or deleted by another program while the folder is open.
   useEffect(
@@ -319,7 +395,7 @@ export default function App() {
           const names = [...kept, ...lost].map((path) => path.split(/[\\/]/).pop()).join(', ')
           notify(`${names} changed on disk. Your unsaved edits are kept; saving will ask before overwriting.`)
         }
-        setNodes((nds) => applyChanges(nds, changes, new Set(lost)))
+        setNodes((nds) => applyChanges(nds, changes, new Set(lost), layoutRef.current.unplaced))
         const before = new Set(nodesRef.current.map((n) => n.data.path))
         const added = changes.changed.filter((f) => !before.has(f.path)).length
         setTotalFiles((total) => total + added - (changes.removed.length - lost.length))
@@ -345,19 +421,14 @@ export default function App() {
     else useApp.getState().notify('The sample board is not saved anywhere. Open a folder to edit real files.')
   }, [])
 
-  /** Put every file back in its folder's grid, without changing sizes. */
+  /** Put every visible file back in its folder's grid, without changing sizes. */
   const tidy = useCallback(() => {
-    const placed = new Map(
-      placeByFolder(
-        [...nodesRef.current]
-          .sort((a, b) => byPath(a.data, b.data))
-          .map((n) => ({ id: n.id, data: { ...n.data, width: nodeWidth(n), height: nodeHeight(n) } })),
-      ).map((n) => [n.id, n.position]),
-    )
-    const board = nodesRef.current.map((n) => ({ ...n, position: placed.get(n.id) ?? n.position }))
-    setNodes(board)
-    fitBoard(board)
-  }, [setNodes, fitBoard])
+    const positions = layoutNodes(visibleNow())
+    layoutRef.current = { positions, unplaced: new Set(hiddenRef.current) }
+    nodesRef.current = nodesRef.current.map((n) => ({ ...n, position: positions.get(n.id) ?? n.position }))
+    setNodes(nodesRef.current)
+    fitBoard(visibleNow())
+  }, [setNodes, fitBoard, visibleNow])
 
   const selfTest = useCallback(() => {
     const { mode, zoom, settledZoom, setSelfTest } = useApp.getState()
@@ -366,6 +437,8 @@ export default function App() {
 
   const focusNode = useCallback((id: string) => {
     const inst = flowRef.current
+    const file = filesRef.current.find((f) => f.id === id)
+    if (file && hiddenRef.current.has(id)) setHidden([{ kind: 'file', file }], false)
     const node = nodesRef.current.find((n) => n.id === id)
     if (!inst || !node) return
     const centreX = node.position.x + node.data.width / 2
@@ -377,22 +450,22 @@ export default function App() {
     setNodes((nds) =>
       nds.map((n) => (!!n.selected === (n.id === id) ? n : { ...n, selected: n.id === id })),
     )
-  }, [setNodes])
+  }, [setNodes, setHidden])
 
-  const regionsRef = useRef(regions)
-  regionsRef.current = regions
   const focusFolder = useCallback(
     (path: string) => {
-      // While filtering, a folder chain can fold further than it does on the board.
+      const inside = (n: FileNodeType) => n.data.folder === path || n.data.folder.startsWith(`${path}/`)
+      if (!visibleNow().some(inside)) setHidden([{ kind: 'folder', path }], false)
+      const shown = computeFolderRegions(visibleNow().map(toItem), new Map())
+      // A folder chain can fold differently in the Explorer than on the board.
       const region =
-        regionsRef.current.find((r) => r.path === path) ??
-        regionsRef.current.find((r) => path.startsWith(`${r.path}/`) || r.path.startsWith(`${path}/`))
+        shown.find((r) => r.path === path) ??
+        shown.find((r) => path.startsWith(`${r.path}/`) || r.path.startsWith(`${path}/`))
       if (region) focusRegion(region)
     },
-    [focusRegion],
+    [focusRegion, setHidden, visibleNow],
   )
 
-  const explorerFiles = useExplorerFiles(nodes)
   const selected = nodes.filter((n) => n.selected)
   const selectedId = selected.length === 1 ? selected[0].id : null
 
@@ -457,6 +530,15 @@ export default function App() {
         case 'tidy':
           tidy()
           break
+        case 'hide-selected': {
+          const ids = new Set(nodesRef.current.filter((n) => n.selected).map((n) => n.id))
+          const files = filesRef.current.filter((f) => ids.has(f.id))
+          if (files.length > 0) setHidden(files.map((file) => ({ kind: 'file', file })), true)
+          break
+        }
+        case 'show-hidden':
+          applyRules(NO_RULES)
+          break
         case 'quit':
           window.close()
           break
@@ -488,7 +570,7 @@ export default function App() {
           void inst?.zoomOut({ duration: 150 })
           break
         case 'fit-view':
-          fitBoard(nodesRef.current)
+          fitBoard(visibleNow())
           break
         case 'zoom-reset':
           void inst?.zoomTo(1, { duration: 150 })
@@ -510,8 +592,70 @@ export default function App() {
           break
       }
     },
-    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy],
+    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow],
   )
+
+  // --- Right-click menus ----------------------------------------------------
+  const [menu, setMenu] = useState<ContextMenuState | null>(null)
+  const closeMenu = useCallback(() => setMenu(null), [])
+
+  const onContextMenu = (e: MouseEvent<HTMLElement>) => {
+    e.preventDefault()
+    const target = e.target as Element
+    if (target.closest('.modal-backdrop')) return
+    const ops: BoardOps = {
+      files: explorerFiles,
+      hidden,
+      hide: (targets) => setHidden(targets, true),
+      show: (targets) => setHidden(targets, false),
+      showOnly,
+      focusFile: focusNode,
+      focusFolder,
+      run: runAction,
+    }
+    const open = (groups: ContextMenuState['groups']) => setMenu({ x: e.clientX, y: e.clientY, groups })
+
+    const key = target.closest<HTMLElement>('.explorer__row')?.dataset.key
+    if (key) {
+      const file = key.startsWith('f:') && explorerFiles.find((f) => f.id === key.slice(2))
+      open(file ? filesMenu([file], ops) : folderMenu(key.slice(2), ops))
+      return
+    }
+    const bubble = target.closest('.chat__bubble')
+    if (bubble) return open([messageMenu(bubble.textContent ?? '')])
+    const editor = target.closest('.monaco-editor')
+    if (!editor && target.closest('textarea, input:not([type="range"])')) return open([textMenu()])
+    if (target.closest('.explorer__list')) return open(boardMenu(ops))
+    const inst = flowRef.current
+    if (!inst || !target.closest('.canvas-wrap')) return open(panelsMenu(runAction))
+    if (target.closest('.stats, .canvas-minimap')) return open(panelsMenu(runAction))
+    if (target.closest('.notice, .react-flow__panel')) return open(boardMenu(ops))
+
+    const label = target.closest<HTMLElement>('.folder-region__label')?.parentElement?.dataset.folder
+    if (label) return open(folderMenu(label, ops))
+    // By position: on a large board most cards have no element of their own.
+    const { x, y } = inst.screenToFlowPosition({ x: e.clientX, y: e.clientY }, { snapToGrid: false })
+    const card = nodeAt(visible, x, y)
+    if (card) {
+      if (editor) editorPool.focusAt(editor)
+      if (!card.selected) {
+        setNodes((nds) =>
+          nds.map((n) => (!!n.selected === (n.id === card.id) ? n : { ...n, selected: n.id === card.id })),
+        )
+      }
+      const ids = new Set(card.selected ? selected.map((n) => n.id) : [card.id])
+      const groups = filesMenu(explorerFiles.filter((f) => ids.has(f.id)), ops)
+      return open(editor ? [textMenu(), ...groups] : groups)
+    }
+    // The innermost folder; the outermost one is simply the board.
+    const folder = regionsOn
+      ? regions
+          .slice(1)
+          .reverse()
+          .find((r) => x >= r.x && y >= r.y && x <= r.x + r.width && y <= r.y + r.height)
+      : undefined
+    open(folder ? [...folderMenu(folder.path, ops), ...boardMenu(ops)] : boardMenu(ops))
+  }
 
   // Actions triggered by the native Electron menu.
   useEffect(() => {
@@ -576,6 +720,7 @@ export default function App() {
       }
       if (mod || e.altKey) return
       if (key === 'f') runAction('fit-view')
+      else if (key === 'h') runAction(e.shiftKey ? 'show-hidden' : 'hide-selected')
       else if (key === '1') runAction('mode-naive')
       else if (key === '2') runAction('mode-counter')
       else if (key === '3') runAction('mode-overlay')
@@ -596,13 +741,13 @@ export default function App() {
       resetZoom: () => {
         void flowRef.current?.zoomTo(1, { duration: 150 })
       },
-      fitView: () => fitBoard(nodesRef.current),
+      fitView: () => fitBoard(visibleNow()),
       openFolder,
       resetBoard: reset,
       runSelfTest: selfTest,
       focusByName,
     }),
-    [openFolder, reset, selfTest, focusByName, fitBoard],
+    [openFolder, reset, selfTest, focusByName, fitBoard, visibleNow],
   )
 
   const handleSend = useCallback(
@@ -622,13 +767,15 @@ export default function App() {
   const closeSidePanel = useCallback(() => useApp.getState().toggleSidePanel(), [])
 
   return (
-    <div className="app">
-      <AppMenuBar onAction={runAction} />
+    <div className="app" onContextMenu={onContextMenu}>
+      <AppMenuBar onAction={runAction} selectedCount={selected.length} hiddenCount={hidden.size} />
       <div className="app__body">
         {explorerOpen && (
           <Explorer
             files={explorerFiles}
             selectedId={selectedId}
+            hidden={hidden}
+            onSetHidden={setHidden}
             onFocusFile={focusNode}
             onFocusFolder={focusFolder}
           />
@@ -642,6 +789,8 @@ export default function App() {
             loading={loading}
             fileCount={nodes.length}
             totalFiles={totalFiles}
+            hiddenCount={hidden.size}
+            onShowHidden={() => runAction('show-hidden')}
           />
           <div className={`canvas-wrap${gpuOn ? ' gpu-canvas' : ''}`} onPointerMove={onCanvasPointerMove}>
             <NodeActionsContext.Provider value={nodeActions}>
@@ -653,7 +802,7 @@ export default function App() {
               onConnect={onConnect}
               onInit={(inst) => {
                 flowRef.current = inst
-                fitBoard(nodesRef.current, 0)
+                fitBoard(visibleNow(), 0)
               }}
               nodeTypes={nodeTypes}
               minZoom={0.01}
@@ -675,7 +824,7 @@ export default function App() {
               <Controls showInteractive={false} showFitView={false}>
                 <ControlButton
                   className="react-flow__controls-fitview"
-                  onClick={() => fitBoard(nodesRef.current)}
+                  onClick={() => fitBoard(visibleNow())}
                   title="Fit view"
                   aria-label="Fit view"
                 >
@@ -690,6 +839,14 @@ export default function App() {
             </ReactFlow>
             </NodeActionsContext.Provider>
             <Stats />
+            {nodes.length > 0 && visible.length === 0 && (
+              <div className="board-empty">
+                <p>Every file is hidden.</p>
+                <button type="button" className="toolbar__button" onClick={() => runAction('show-hidden')}>
+                  Show all files
+                </button>
+              </div>
+            )}
             {notice && (
               <div className="notice" role="status">
                 <span>{notice}</span>
@@ -743,6 +900,7 @@ export default function App() {
         )}
       </div>
 
+      {menu && <ContextMenu {...menu} onClose={closeMenu} />}
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
     </div>
   )

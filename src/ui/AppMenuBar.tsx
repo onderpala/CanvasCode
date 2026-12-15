@@ -19,7 +19,13 @@ interface MenuDef {
   items: MenuItem[]
 }
 
-export function AppMenuBar({ onAction }: { onAction: (action: AppAction) => void }) {
+interface AppMenuBarProps {
+  onAction: (action: AppAction) => void
+  selectedCount: number
+  hiddenCount: number
+}
+
+export function AppMenuBar({ onAction, selectedCount, hiddenCount }: AppMenuBarProps) {
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
 
@@ -100,6 +106,9 @@ export function AppMenuBar({ onAction }: { onAction: (action: AppAction) => void
         { label: 'Naive', shortcut: '1', action: 'mode-naive', checked: mode === 'naive' },
         { label: 'Counter-scale', shortcut: '2', action: 'mode-counter', checked: mode === 'counter' },
         { label: 'Overlay', shortcut: '3', action: 'mode-overlay', checked: mode === 'overlay' },
+        { separator: true },
+        { label: 'Hide Selected Files', shortcut: 'H', action: 'hide-selected', disabled: selectedCount === 0 },
+        { label: 'Show All Hidden Files', shortcut: 'Shift+H', action: 'show-hidden', disabled: hiddenCount === 0 },
         { separator: true },
         { label: 'Tidy Up Board', action: 'tidy' },
         { label: 'Run Click Test', action: 'self-test' },

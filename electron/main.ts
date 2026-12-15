@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, dialog, protocol, net, Menu } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, protocol, net, shell, Menu } from 'electron'
+import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Workspace, type LoadedFile, type OpenedFolder } from './workspace'
@@ -107,6 +108,24 @@ ipcMain.handle(
   },
 )
 
+ipcMain.handle('workspace:reveal', async (_event, target: { path?: string; folder?: string }) => {
+  if (target.path !== undefined) {
+    if (workspace?.canWrite(target.path)) shell.showItemInFolder(target.path)
+    return
+  }
+  const folder = workspace?.folderPath(String(target.folder))
+  // Only ever a folder: openPath would run a program.
+  if (folder && (await fs.stat(folder).catch(() => null))?.isDirectory()) await shell.openPath(folder)
+})
+
+const TEXT_COMMANDS = ['cut', 'copy', 'paste', 'selectAll'] as const
+
+/** The right-click menu's text commands, on whatever has focus in the page. */
+ipcMain.on('text:command', (event, name: string) => {
+  const command = TEXT_COMMANDS.find((c) => c === name)
+  if (command) event.sender[command]()
+})
+
 function sendAction(win: BrowserWindow, action: string) {
   return () => {
     if (!win.isDestroyed()) win.webContents.send('menu:action', action)
@@ -185,6 +204,9 @@ function buildMenu(win: BrowserWindow): void {
         { label: 'Naive', click: sendAction(win, 'mode-naive') },
         { label: 'Counter-scale', click: sendAction(win, 'mode-counter') },
         { label: 'Overlay', click: sendAction(win, 'mode-overlay') },
+        { type: 'separator' },
+        { label: 'Hide Selected Files', click: sendAction(win, 'hide-selected') },
+        { label: 'Show All Hidden Files', click: sendAction(win, 'show-hidden') },
         { type: 'separator' },
         { label: 'Tidy Up Board', click: sendAction(win, 'tidy') },
         { label: 'Run Click Test', click: sendAction(win, 'self-test') },
