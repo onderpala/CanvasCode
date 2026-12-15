@@ -20,7 +20,7 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 
-import { FileNode, type FileNodeType } from './canvas/FileNode'
+import { FileNode, NEUTRAL_ACCENT, type FileNodeType } from './canvas/FileNode'
 import { LodController } from './canvas/LodController'
 import { OverlayLayer } from './canvas/OverlayLayer'
 import { Stats } from './ui/Stats'
@@ -59,11 +59,15 @@ import { clearPreviewSnapshots } from './canvas/colorize'
 import { runHitTest } from './canvas/hitTest'
 import { NodeActionsContext } from './canvas/nodeActions'
 import { applyMonacoTheme } from './monaco/theme'
+import { FileWindow, windowOwner } from './screen/FileWindow'
+import { dockSize, ScreenLayer } from './screen/ScreenLayer'
+import { firstPlacement, type Placement, type Side } from './screen/placement'
+import { languageColor } from './canvas/languages'
 import { MiniMapCanvas } from './canvas/MiniMapCanvas'
 import { FolderRegions } from './canvas/FolderRegions'
 import { computeFolderRegions, findFreeSpot, folderHues, type FolderRegion } from './canvas/folders'
 import { hiddenIds, NO_RULES, onlyShowing, withHidden, type HideRules, type Target } from './canvas/visibility'
-import { nodeAt, useBoard } from './canvas/board'
+import { nodeAt, nodeHeight, nodeWidth, useBoard } from './canvas/board'
 import { byPath, layoutNodes, placeByFolder, placeReturning, toItem } from './canvas/placeByFolder'
 import { SceneLayer } from './canvas/SceneLayer'
 import { GridBackground } from './canvas/GridBackground'
@@ -87,6 +91,22 @@ declare global {
   interface Window {
     canvas?: CanvasBridge
   }
+}
+
+/** A file shown in a window on the screen instead of on the canvas. */
+interface Attached {
+  id: string
+  placement: Placement
+  z: number
+}
+
+const NOTHING_ATTACHED: Attached[] = []
+const DOCK_WIDTH = 440
+
+/** Files that are in the project but not on the canvas. */
+function offBoard(rules: HideRules, attached: Attached[], files: ExplorerFile[]): ReadonlySet<string> {
+  const ids = hiddenIds(rules, files)
+  return attached.length > 0 ? new Set([...ids, ...attached.map((a) => a.id)]) : ids
 }
 
 const nodeTypes = { file: FileNode }
@@ -193,14 +213,23 @@ export default function App() {
   const [rules, setRules] = useState<HideRules>(NO_RULES)
   const rulesRef = useRef(rules)
   rulesRef.current = rules
-  const hidden = useMemo(() => hiddenIds(rules, explorerFiles), [rules, explorerFiles])
-  const hiddenRef = useRef(hidden)
-  hiddenRef.current = hidden
-  const visible = useMemo(
-    () => (hidden.size > 0 ? nodes.filter((n) => !hidden.has(n.id)) : nodes),
-    [nodes, hidden],
+  // Files attached to the screen are off the canvas too, but not hidden.
+  const [attached, setAttached] = useState(NOTHING_ATTACHED)
+  const attachedRef = useRef(attached)
+  attachedRef.current = attached
+  const attachedIds = useMemo(() => new Set(attached.map((a) => a.id)), [attached])
+  const hidden = useMemo(
+    () => new Set([...hiddenIds(rules, explorerFiles)].filter((id) => !attachedIds.has(id))),
+    [rules, explorerFiles, attachedIds],
   )
-  const visibleNow = useCallback(() => nodesRef.current.filter((n) => !hiddenRef.current.has(n.id)), [])
+  const off = useMemo(() => offBoard(rules, attached, explorerFiles), [rules, attached, explorerFiles])
+  const offRef = useRef(off)
+  offRef.current = off
+  const visible = useMemo(
+    () => (off.size > 0 ? nodes.filter((n) => !off.has(n.id)) : nodes),
+    [nodes, off],
+  )
+  const visibleNow = useCallback(() => nodesRef.current.filter((n) => !offRef.current.has(n.id)), [])
   /** Where the last automatic layout put the cards, and what it left out. */
   const layoutRef = useRef<{ positions: ReturnType<typeof layoutNodes>; unplaced: ReadonlySet<string> }>({
     positions: new Map(),
@@ -267,9 +296,9 @@ export default function App() {
   )
 
   const applyRules = useCallback(
-    (next: HideRules) => {
-      const before = hiddenRef.current
-      const after = hiddenIds(next, filesRef.current)
+    (next: HideRules, windows: Attached[] = attachedRef.current) => {
+      const before = offRef.current
+      const after = offBoard(next, windows, filesRef.current)
       const returning = new Set([...before].filter((id) => !after.has(id)))
       // A hidden card must not stay selected, or shortcuts would still act on it.
       let board = nodesRef.current.map((n) => (n.selected && after.has(n.id) ? { ...n, selected: false } : n))
@@ -289,10 +318,12 @@ export default function App() {
       }
       // Right away, for callers that go on to zoom to what they just showed.
       nodesRef.current = board
-      hiddenRef.current = after
+      offRef.current = after
       rulesRef.current = next
+      attachedRef.current = windows
       setNodes(board)
       setRules(next)
+      setAttached(windows)
     },
     [setNodes],
   )
@@ -315,6 +346,7 @@ export default function App() {
     (board: FileNodeType[]) => {
       layoutRef.current = { positions: new Map(board.map((n) => [n.id, n.position])), unplaced: new Set() }
       setRules(NO_RULES)
+      setAttached(NOTHING_ATTACHED)
       setNodes(board)
       setEdges([])
       fitBoard(board)
@@ -400,7 +432,7 @@ export default function App() {
   /** Put every visible file back in its folder's grid, without changing sizes. */
   const tidy = useCallback(() => {
     const positions = layoutNodes(visibleNow())
-    layoutRef.current = { positions, unplaced: new Set(hiddenRef.current) }
+    layoutRef.current = { positions, unplaced: new Set(offRef.current) }
     nodesRef.current = nodesRef.current.map((n) => ({ ...n, position: positions.get(n.id) ?? n.position }))
     setNodes(nodesRef.current)
     fitBoard(visibleNow())
@@ -413,10 +445,32 @@ export default function App() {
     setSelfTest(runHitTest(mode, zoom, settledZoom))
   }, [])
 
+  // --- Windows attached to the screen ----------------------------------------
+  const workAreaRef = useRef<HTMLDivElement | null>(null)
+  const topRef = useRef(0)
+  const [dockWidths, setDockWidths] = useState<Record<Side, number>>({ left: DOCK_WIDTH, right: DOCK_WIDTH })
+  const setDockWidth = useCallback(
+    (side: Side, width: number) => setDockWidths((widths) => ({ ...widths, [side]: width })),
+    [],
+  )
+  const raise = useCallback((id: string) => {
+    setAttached((list) => {
+      const window = list.find((a) => a.id === id)
+      if (!window || window.z === topRef.current) return list
+      const z = ++topRef.current
+      return list.map((a) => (a === window ? { ...a, z } : a))
+    })
+  }, [])
+
   const focusNode = useCallback((id: string) => {
     const inst = flowRef.current
     const file = filesRef.current.find((f) => f.id === id)
-    if (file && hiddenRef.current.has(id)) setHidden([{ kind: 'file', file }], false)
+    if (attachedRef.current.some((a) => a.id === id)) {
+      raise(id)
+      editorPool.focusDedicated(windowOwner(id))
+      return
+    }
+    if (file && offRef.current.has(id)) setHidden([{ kind: 'file', file }], false)
     const node = nodesRef.current.find((n) => n.id === id)
     if (!inst || !node) return
     const centreX = node.position.x + node.data.width / 2
@@ -428,7 +482,60 @@ export default function App() {
     setNodes((nds) =>
       nds.map((n) => (!!n.selected === (n.id === id) ? n : { ...n, selected: n.id === id })),
     )
-  }, [setNodes, setHidden])
+  }, [setNodes, setHidden, raise])
+
+  const attach = useCallback(
+    (id: string) => {
+      const inst = flowRef.current
+      const area = workAreaRef.current?.getBoundingClientRect()
+      const node = nodesRef.current.find((n) => n.id === id)
+      const windows = attachedRef.current
+      if (!inst || !area || !node || windows.some((a) => a.id === id)) return
+      const { x, y } = inst.flowToScreenPosition(node.position)
+      const zoom = inst.getZoom()
+      const card = offRef.current.has(id)
+        ? null
+        : { x: x - area.x, y: y - area.y, width: nodeWidth(node) * zoom, height: nodeHeight(node) * zoom }
+      applyRules(rulesRef.current, [
+        ...windows,
+        { id, placement: firstPlacement(card, area, windows.length), z: ++topRef.current },
+      ])
+    },
+    [applyRules],
+  )
+
+  /** Back to its place on the canvas, also when its folder was hidden meanwhile. */
+  const detach = useCallback(
+    (id: string) => {
+      const file = filesRef.current.find((f) => f.id === id)
+      const rest = attachedRef.current.filter((a) => a.id !== id)
+      applyRules(file ? withHidden(rulesRef.current, [{ kind: 'file', file }], false) : rulesRef.current, rest)
+      const inst = flowRef.current
+      const view = document.querySelector('.canvas-wrap')?.getBoundingClientRect()
+      const node = nodesRef.current.find((n) => n.id === id)
+      if (!inst || !view || !node) return
+      const from = inst.flowToScreenPosition(node.position)
+      const right = from.x + nodeWidth(node) * inst.getZoom()
+      const bottom = from.y + nodeHeight(node) * inst.getZoom()
+      const inView = right > view.left && from.x < view.right && bottom > view.top && from.y < view.bottom
+      if (inView) setNodes((nds) => nds.map((n) => (!!n.selected === (n.id === id) ? n : { ...n, selected: n.id === id })))
+      else focusNode(id)
+    },
+    [applyRules, setNodes, focusNode],
+  )
+
+  const place = useCallback(
+    (id: string, placement: Placement) =>
+      setAttached((list) => list.map((a) => (a.id === id ? { ...a, placement } : a))),
+    [],
+  )
+  const dock = useCallback(
+    (id: string, side: Side | null) =>
+      setAttached((list) =>
+        list.map((a) => (a.id === id ? { ...a, placement: { ...a.placement, dock: side } } : a)),
+      ),
+    [],
+  )
 
   const focusFolder = useCallback(
     (path: string) => {
@@ -460,7 +567,7 @@ export default function App() {
     [setNodes],
   )
 
-  const nodeActions = useMemo(() => ({ setNodeSize }), [setNodeSize])
+  const nodeActions = useMemo(() => ({ setNodeSize, attach }), [setNodeSize, attach])
 
   const runAction = useCallback(
     (action: string) => {
@@ -495,6 +602,11 @@ export default function App() {
           const ids = new Set(nodesRef.current.filter((n) => n.selected).map((n) => n.id))
           const files = filesRef.current.filter((f) => ids.has(f.id))
           if (files.length > 0) setHidden(files.map((file) => ({ kind: 'file', file })), true)
+          break
+        }
+        case 'attach-selected': {
+          const picked = nodesRef.current.filter((n) => n.selected)
+          if (picked.length === 1) attach(picked[0].id)
           break
         }
         case 'show-hidden':
@@ -544,7 +656,7 @@ export default function App() {
           break
       }
     },
-    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow],
+    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow, attach],
   )
 
   // --- Right-click menus ----------------------------------------------------
@@ -558,6 +670,10 @@ export default function App() {
     const ops: BoardOps = {
       files: explorerFiles,
       hidden,
+      attached: new Map(attached.map((a) => [a.id, a.placement.dock])),
+      attach,
+      detach,
+      dock,
       hide: (targets) => setHidden(targets, true),
       show: (targets) => setHidden(targets, false),
       showOnly,
@@ -576,6 +692,13 @@ export default function App() {
     const editor = target.closest('.monaco-editor')
     if (!editor && target.closest('textarea, input:not([type="range"])')) return open([textMenu()])
     if (target.closest('.explorer__list')) return open(boardMenu(ops))
+    const windowId = target.closest<HTMLElement>('.screen-window')?.dataset.window
+    const windowFile = windowId && explorerFiles.find((f) => f.id === windowId)
+    if (windowFile) {
+      if (editor) editorPool.focusAt(editor)
+      const groups = filesMenu([windowFile], ops)
+      return open(editor ? [textMenu(), ...groups] : groups)
+    }
     const inst = flowRef.current
     if (!inst || !target.closest('.canvas-wrap')) return open(panelsMenu(runAction))
     if (target.closest('.stats, .canvas-minimap')) return open(panelsMenu(runAction))
@@ -665,6 +788,7 @@ export default function App() {
       }
       if (mod || e.altKey) return
       if (key === 'f') runAction('fit-view')
+      else if (key === 'a') runAction('attach-selected')
       else if (key === 'h') runAction(e.shiftKey ? 'show-hidden' : 'hide-selected')
       else if (key === '1') runAction('mode-naive')
       else if (key === '2') runAction('mode-counter')
@@ -679,6 +803,22 @@ export default function App() {
   const regionsOn = !!plugins['folder-regions']
   const gridOn = !!plugins['grid-background']
   const gpuOn = useApp(selectGpu)
+  const unsaved = useApp((s) => s.unsaved)
+
+  const windows = attached.flatMap(({ id, placement, z }) => {
+    // Gone when the file was deleted on disk.
+    const data = nodes.find((n) => n.id === id)?.data
+    if (!data) return []
+    return [{
+      id,
+      placement,
+      z,
+      title: data.name,
+      mark: data.path in unsaved ? '● ' : undefined,
+      accent: plugins['language-accents'] ? languageColor(data.language) : NEUTRAL_ACCENT,
+      content: <FileWindow id={id} data={data} />,
+    }]
+  })
 
   return (
     <div className="app" onContextMenu={onContextMenu}>
@@ -691,12 +831,23 @@ export default function App() {
             totalFiles={totalFiles}
             hidden={hidden}
             onSetHidden={setHidden}
+            attached={attachedIds}
+            onAttach={attach}
+            onDetach={detach}
             onFocusFile={focusNode}
             onFocusFolder={focusFolder}
           />
         )}
 
         <main className="app__main">
+          <div
+            className="work-area"
+            ref={workAreaRef}
+            style={{
+              paddingLeft: windows.some((w) => w.placement.dock === 'left') ? dockSize(dockWidths.left) : 0,
+              paddingRight: windows.some((w) => w.placement.dock === 'right') ? dockSize(dockWidths.right) : 0,
+            }}
+          >
           <div className={`canvas-wrap${gpuOn ? ' gpu-canvas' : ''}`} onPointerMove={onCanvasPointerMove}>
             <NodeActionsContext.Provider value={nodeActions}>
             <ReactFlow
@@ -744,7 +895,7 @@ export default function App() {
             </ReactFlow>
             </NodeActionsContext.Provider>
             <Stats />
-            {nodes.length > 0 && visible.length === 0 && (
+            {hidden.size > 0 && visible.length === 0 && (
               <div className="board-empty">
                 <p>Every file is hidden.</p>
                 <button type="button" className="button" onClick={() => runAction('show-hidden')}>
@@ -760,6 +911,15 @@ export default function App() {
                 </button>
               </div>
             )}
+          </div>
+          <ScreenLayer
+            windows={windows}
+            dockWidths={dockWidths}
+            onDockWidth={setDockWidth}
+            onPlace={place}
+            onRaise={raise}
+            onDetach={detach}
+          />
           </div>
         </main>
 

@@ -11,7 +11,7 @@ export default defineConfig({
     }),
   ],
   build: {
-    // Monaco ships large chunks; the warning is noise for a spike.
+    // Monaco ships large chunks; the warning is noise for a desktop app.
     chunkSizeWarningLimit: 4000,
   },
   server: { port: 5273, strictPort: true },

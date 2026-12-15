@@ -5,7 +5,7 @@ import type { ZoomMode } from '../store'
 /**
  * Automated click-to-caret check.
  *
- * The whole spike hinges on one claim: after a zoom settles, clicking a glyph
+ * Editing on the canvas hinges on one claim: after a zoom settles, clicking a glyph
  * puts the caret where you clicked. This measures it instead of asking you to
  * eyeball it. For every live editor we pick a known visible character, compute
  * where it is on screen (Monaco's layout coords × the DOM's actual scale),

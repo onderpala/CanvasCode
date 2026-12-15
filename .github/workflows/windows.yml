@@ -1,11 +1,10 @@
 name: Windows app
 
-# Builds and tests on every push to main. A version tag also publishes a release.
+# Only for releases: pushing a version tag builds, tests and publishes one.
+# Started by hand, it builds and tests without publishing.
 on:
   push:
-    branches: [main]
     tags: ['v*']
-  pull_request:
   workflow_dispatch:
 
 permissions:

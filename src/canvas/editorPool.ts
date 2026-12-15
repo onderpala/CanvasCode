@@ -46,6 +46,8 @@ const BASE_OPTIONS: monaco.editor.IStandaloneEditorConstructionOptions = {
 
 class EditorPool {
   private slots: Slot[] = []
+  /** Editors outside the pool, for windows attached to the screen. */
+  private dedicated = new Map<string, Slot>()
   private max = 6
   private tick = 0
 
@@ -73,12 +75,47 @@ class EditorPool {
 
   /** The buffer the user is typing in, if any. */
   focusedModel(): monaco.editor.ITextModel | null {
-    return this.slots.find((s) => s.editor.hasTextFocus())?.editor.getModel() ?? null
+    return [...this.slots, ...this.dedicated.values()].find((s) => s.editor.hasTextFocus())?.editor.getModel() ?? null
   }
 
   /** Focus the editor `element` belongs to, if it is in one. */
   focusAt(element: Element): void {
-    this.slots.find((s) => s.dom.contains(element))?.editor.focus()
+    ;[...this.slots, ...this.dedicated.values()].find((s) => s.dom.contains(element))?.editor.focus()
+  }
+
+  /** An editor that stays with `owner` until released, whatever the pool does. */
+  dedicate(
+    owner: string,
+    host: HTMLElement,
+    model: monaco.editor.ITextModel,
+    fontSize: number,
+  ): monaco.editor.IStandaloneCodeEditor {
+    const dom = document.createElement('div')
+    dom.className = 'pooled-editor'
+    host.appendChild(dom)
+    const editor = monaco.editor.create(dom, {
+      ...BASE_OPTIONS,
+      model,
+      fontSize,
+      lineHeight: Math.round(fontSize * 1.5),
+      dimension: { width: host.clientWidth, height: host.clientHeight },
+    })
+    this.dedicated.set(owner, { editor, dom, owner, lastUsed: 0 })
+    return editor
+  }
+
+  releaseDedicated(owner: string): void {
+    const slot = this.dedicated.get(owner)
+    if (!slot) return
+    this.dedicated.delete(owner)
+    // The model is shared with the canvas and outlives the editor.
+    slot.editor.setModel(null)
+    slot.editor.dispose()
+    slot.dom.remove()
+  }
+
+  focusDedicated(owner: string): void {
+    this.dedicated.get(owner)?.editor.focus()
   }
 
   /** Every editor currently assigned to a node — used by the hit-test check. */

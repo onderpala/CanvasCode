@@ -1386,3 +1386,191 @@ body:has(.context-menu) .menubar {
   border-color: var(--accent-soft-border);
   background: var(--accent-soft);
 }
+
+/* --- Windows attached to the screen --------------------------------------- */
+
+.work-area {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.work-area > .canvas-wrap {
+  min-width: 0;
+}
+
+.screen-layer {
+  position: absolute;
+  inset: 0;
+  /* Windows keep their own order in here, below the menus. */
+  isolation: isolate;
+  z-index: 30;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.screen-layer__preview {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border: 1px solid var(--accent-soft-border);
+  background: var(--accent-soft);
+}
+
+.screen-layer__preview.is-left {
+  left: 0;
+}
+
+.screen-layer__preview.is-right {
+  right: 0;
+}
+
+.screen-window {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-bright);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.55);
+  pointer-events: auto;
+}
+
+.screen-window:focus-within {
+  border-color: var(--node-accent, var(--accent));
+}
+
+.screen-window.is-docked {
+  border-width: 0 1px 1px 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.screen-window.is-docked.is-right {
+  border-width: 0 0 1px 1px;
+}
+
+.screen-window__bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  height: 30px;
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 7px 7px 0 0;
+  background: var(--surface-raised);
+  box-shadow: inset 0 2px 0 0 var(--node-accent, var(--border));
+  font-size: 12px;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.is-docked > .screen-window__bar {
+  border-radius: 0;
+}
+
+.is-moving > .screen-window__bar {
+  cursor: grabbing;
+}
+
+.screen-window__title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.screen-window__detach,
+.file-node__pin {
+  flex: none;
+  padding: 3px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+:is(.screen-window__detach, .file-node__pin) svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+:is(.screen-window__detach, .file-node__pin):hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.screen-window__body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 0 0 7px 7px;
+}
+
+.is-docked > .screen-window__body {
+  border-radius: 0;
+}
+
+.screen-window__editor {
+  width: 100%;
+  height: 100%;
+}
+
+.screen-window__handle {
+  position: absolute;
+  touch-action: none;
+}
+
+.screen-window__handle:is(.is-n, .is-s) {
+  right: 8px;
+  left: 8px;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.screen-window__handle:is(.is-e, .is-w) {
+  top: 8px;
+  bottom: 8px;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.screen-window__handle:is(.is-ne, .is-nw, .is-se, .is-sw) {
+  width: 10px;
+  height: 10px;
+}
+
+.screen-window__handle:is(.is-n, .is-ne, .is-nw) {
+  top: -3px;
+}
+
+.screen-window__handle:is(.is-s, .is-se, .is-sw) {
+  bottom: -3px;
+}
+
+.screen-window__handle:is(.is-e, .is-ne, .is-se) {
+  right: -3px;
+}
+
+.screen-window__handle:is(.is-w, .is-nw, .is-sw) {
+  left: -3px;
+}
+
+.screen-window__handle:is(.is-nw, .is-se) {
+  cursor: nwse-resize;
+}
+
+.screen-window__handle:is(.is-ne, .is-sw) {
+  cursor: nesw-resize;
+}
+
+.explorer__eye.is-attached {
+  display: block;
+  color: var(--accent);
+}

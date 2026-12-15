@@ -1,8 +1,8 @@
-# CanvasCode — zoom spike
+# CanvasCode
 
-A throwaway-quality spike with one job: **find out whether Monaco survives living on an infinite, zoomable canvas.**
-
-Everything else about CanvasCode (chat nodes, context edges, agents, persistence) depends on the answer, so nothing else is built here.
+A desktop code editor on an infinite canvas. Open a folder and every file is a
+window on one zoomable board, grouped by folder: zoom out to see the whole
+project, zoom in to edit.
 
 ## Download
 
@@ -13,7 +13,7 @@ first time: **More info → Run anyway**.
 
 To publish a version, raise `version` in `package.json` and push a matching tag
 such as `v0.2.0`. GitHub Actions builds on Windows, starts the app to check it,
-and creates the release.
+and creates the release. Ordinary pushes do not build anything.
 
 ## Run it from source
 
@@ -26,7 +26,10 @@ npm start        # production build, then launch
 `npm run dev` is the one you want. The browser dev server alone works too, but
 "Open folder…" needs the Electron shell.
 
-## The question
+## Editors on a zoomable canvas
+
+CanvasCode began as a *spike*, a small throwaway experiment, to find out whether
+the Monaco editor survives being zoomed. It does. This is what was learned.
 
 React Flow zooms by putting a CSS `transform: scale(z)` on one container. A
 Monaco editor inside that container gets scaled as an already-rasterised image:
@@ -145,7 +148,7 @@ Things worth trying:
 2. Pan fast at high zoom → the pool should rotate editors without stutter.
 3. Drop the pool to 1 and zoom in → only the centre node should be live.
 4. Set *Live from zoom* to 20% in **naive** mode → many blurry editors, the failure mode in one view.
-5. Click into text at zoom 0.5 in **naive** vs **counter-scale** → the whole point of the spike.
+5. Click into text at zoom 0.5 in **naive** vs **counter-scale** → compare sharpness and caret position.
 6. Edit the twin node → shared-model buffer sync.
 7. **Open folder…** → load a real codebase instead of the synthetic files.
 8. *Run Click Test* in each mode at ~0.5× and ~2× → the measured caret drift in px/columns appears in the stats panel.
@@ -175,6 +178,12 @@ The window is laid out as an application shell around the canvas:
   it back. Files added later to a hidden folder are hidden too. *Show Only This*
   hides everything else, `Shift+H` shows everything. Reopening a folder starts
   with nothing hidden.
+- **Attaching files to the screen** — the pin on a card, *Attach to Screen* in
+  the right-click menu, or `A`. The file moves into a window that stays put
+  while the canvas moves. Drag its title bar anywhere; drop it at the left or
+  right edge to dock it there. The pin in its title bar returns the file to its
+  old place on the canvas. The window frame (`src/screen/ScreenLayer.tsx`) does
+  not care what is inside, so other things than files can use it.
 - **Right-click menus** — on cards, folders, live editors, empty canvas,
   Explorer rows, text fields and the bars around them.
 - **Folder regions** — opening a folder lays its files out by directory and
@@ -200,6 +209,7 @@ electron/workspace.ts     opened folder: listing, watching, saving
 src/workspace.ts          page side of the same: saving, taking over disk changes
 src/canvas/board.ts       all nodes on the board, and which ones are mounted
 src/canvas/visibility.ts  which files are hidden, as rules on folders and files
+src/screen/               windows attached to the screen: frame, placement, file editor
 src/ui/contextMenus.ts    what each right-click menu offers
 electron/preload.ts       canvas.openFolder + menu action bridge
 src/monaco/setup.ts       worker wiring, theme, diagnostics off
@@ -224,7 +234,7 @@ src/store.ts              app state
 
 ## Known rough edges
 
-Deliberate, given the spike's scope:
+Deliberate, for now:
 
 - Semantic validation is off (`src/monaco/setup.ts`) so TS type-checking doesn't
   pollute frame-time measurements. Turn it back on before judging real-world cost.

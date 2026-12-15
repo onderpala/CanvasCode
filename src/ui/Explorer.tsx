@@ -11,6 +11,7 @@ import { flushSync } from 'react-dom'
 import { buildTree, FOLDER_HUES, type FolderTree } from '../canvas/folders'
 import { languageBadge, languageColor } from '../canvas/languages'
 import type { Target } from '../canvas/visibility'
+import { PinIcon } from '../screen/ScreenLayer'
 import { selectTier, useApp } from '../store'
 
 export interface ExplorerFile {
@@ -29,6 +30,10 @@ interface ExplorerProps {
   /** Files not shown on the canvas; they stay listed here. */
   hidden: ReadonlySet<string>
   onSetHidden: (targets: Target[], hidden: boolean) => void
+  /** Files in a window attached to the screen instead of on the canvas. */
+  attached: ReadonlySet<string>
+  onAttach: (id: string) => void
+  onDetach: (id: string) => void
   onFocusFile: (id: string) => void
   onFocusFolder: (path: string) => void
 }
@@ -78,6 +83,9 @@ export const Explorer = memo(function Explorer({
   totalFiles,
   hidden,
   onSetHidden,
+  attached,
+  onAttach,
+  onDetach,
   onFocusFile,
   onFocusFolder,
 }: ExplorerProps) {
@@ -110,6 +118,7 @@ export const Explorer = memo(function Explorer({
   }, [files, hidden])
   const isHidden = (row: Row) =>
     row.kind === 'file' ? hidden.has(row.file.id) : !!shownFolders && !shownFolders.has(row.tree.path)
+  const isAttached = (row: Row) => row.kind === 'file' && attached.has(row.file.id)
   const toggleHidden = (row: Row) =>
     onSetHidden(
       [row.kind === 'file' ? { kind: 'file', file: row.file } : { kind: 'folder', path: row.tree.path }],
@@ -223,7 +232,11 @@ export const Explorer = memo(function Explorer({
         break
       case 'h':
         // Not the canvas shortcut too, which would hide the selected cards.
-        toggleHidden(row)
+        if (!isAttached(row)) toggleHidden(row)
+        e.stopPropagation()
+        break
+      case 'a':
+        if (row.kind === 'file') (isAttached(row) ? onDetach : onAttach)(row.file.id)
         e.stopPropagation()
         break
       default:
@@ -328,6 +341,21 @@ export const Explorer = memo(function Explorer({
                 <FileMarks file={row.file} />
               </>
             )}
+            {row.kind === 'file' && isAttached(row) ? (
+              <button
+                type="button"
+                tabIndex={-1}
+                className="explorer__eye is-attached"
+                title="Attached to the screen. Click to return it to the canvas"
+                aria-label={`Return ${row.file.name} to the canvas`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onDetach(row.file.id)
+                }}
+              >
+                <PinIcon />
+              </button>
+            ) : (
             <button
               type="button"
               tabIndex={-1}
@@ -345,6 +373,7 @@ export const Explorer = memo(function Explorer({
                 {isHidden(row) && <path d="m2.5 13.5 11-11" />}
               </svg>
             </button>
+            )}
           </div>
         ))}
         <div style={{ height: Math.max(0, rows.length - first - shown.length) * ROW_HEIGHT }} />

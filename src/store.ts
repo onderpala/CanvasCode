@@ -3,7 +3,7 @@ import type { HitTestReport } from './canvas/hitTest'
 import { DEFAULT_PLUGINS } from './plugins/registry'
 
 /**
- * Zoom compensation strategy. This is the question the spike exists to answer.
+ * Zoom compensation strategy. Switched from the View menu.
  *
  * - `naive`   Monaco sits inside the transformed viewport with no compensation.
  *             React Flow's CSS scale stretches already-rasterised glyphs, so text

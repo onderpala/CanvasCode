@@ -137,6 +137,7 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount }: AppMenuBarP
       id: 'canvas',
       label: 'Canvas',
       items: [
+        { label: 'Attach Selected File', shortcut: 'A', action: 'attach-selected', disabled: selectedCount !== 1 },
         { label: 'Hide Selected Files', shortcut: 'H', action: 'hide-selected', disabled: selectedCount === 0 },
         { label: 'Show All Hidden Files', shortcut: 'Shift+H', action: 'show-hidden', disabled: hiddenCount === 0 },
         { separator: true },

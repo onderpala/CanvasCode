@@ -33,7 +33,7 @@ window.MonacoEnvironment = {
   },
 }
 
-// The spike measures rendering cost, not type-checking cost. Leaving semantic
+// This is an editor surface, not a type checker. Leaving semantic
 // validation on would have the TS worker eagerly cross-check every open model
 // and muddy the frame-time numbers. Monarch syntax highlighting is unaffected.
 monaco.languages.typescript.typescriptDefaults.setDiagnosticsOptions({

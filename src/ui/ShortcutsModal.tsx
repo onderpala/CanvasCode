@@ -11,6 +11,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ['1 / 2 / 3', 'Switch mode: Naive / Counter-scale / Overlay'],
   ['F', 'Fit view'],
   ['H', 'Hide the selected files (in the Explorer: the current row)'],
+  ['A', 'Attach the selected file to the screen (in the Explorer: attach or return the current file)'],
   ['Shift + H', 'Show all hidden files'],
   ['Right-click', 'Menu for a file, folder, editor or panel'],
   ['Ctrl/Cmd + = / −', 'Zoom in / out'],

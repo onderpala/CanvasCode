@@ -7,6 +7,7 @@ export type AppAction =
   | 'tidy'
   | 'hide-selected'
   | 'show-hidden'
+  | 'attach-selected'
   | 'quit'
   | 'toggle-explorer'
   | 'toggle-plugins'

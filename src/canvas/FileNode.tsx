@@ -16,6 +16,7 @@ import { countLines, formatCount, getPreviewSnapshot, peekPreviewSnapshot } from
 import { HEADER_HEIGHT, languageColor } from './languages'
 import { scheduleCanvasWork, type WorkHandle } from './workQueue'
 import { NodeActionsContext } from './nodeActions'
+import { PinIcon } from '../screen/ScreenLayer'
 import { applyMonacoTheme } from '../monaco/theme'
 
 export type FileNodeData = {
@@ -49,7 +50,7 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
   )
   const settledZoom = mode === 'counter' ? liveSettledZoom : 1
   const baseFontSize = useApp((s) => s.baseFontSize)
-  const { setNodeSize } = useContext(NodeActionsContext)
+  const { setNodeSize, attach } = useContext(NodeActionsContext)
 
   const hostRef = useRef<HTMLDivElement | null>(null)
   const workRef = useRef<WorkHandle | null>(null)
@@ -150,6 +151,18 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
           </span>
         )}
         <span className="file-node__tier">{tier}</span>
+        <button
+          type="button"
+          className="file-node__pin nodrag nopan"
+          title="Attach to the screen (A)"
+          aria-label={`Attach ${data.name} to the screen`}
+          onClick={(e) => {
+            e.stopPropagation()
+            attach(id)
+          }}
+        >
+          <PinIcon />
+        </button>
       </div>
 
       <div className="file-node__body" style={{ height: bodyHeight }}>

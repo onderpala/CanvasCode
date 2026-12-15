@@ -1,5 +1,6 @@
 import { PLUGIN_LIST } from '../plugins/registry'
 import { useApp } from '../store'
+import type { Side } from '../screen/placement'
 import { isOnDisk, saveFile } from '../workspace'
 import type { Target } from '../canvas/visibility'
 import type { AppAction } from './actions'
@@ -10,6 +11,11 @@ import type { ExplorerFile } from './Explorer'
 export interface BoardOps {
   files: ExplorerFile[]
   hidden: ReadonlySet<string>
+  /** Files in a window attached to the screen, with the side they are docked on. */
+  attached: ReadonlyMap<string, Side | null>
+  attach: (id: string) => void
+  detach: (id: string) => void
+  dock: (id: string, side: Side | null) => void
   hide: (targets: Target[]) => void
   show: (targets: Target[]) => void
   showOnly: (targets: Target[]) => void
@@ -54,8 +60,7 @@ export function filesMenu(files: ExplorerFile[], ops: BoardOps): ContextMenuGrou
   const [file] = files
   const many = files.length > 1
   const hidden = files.every((f) => ops.hidden.has(f.id))
-  const { unsaved } = useApp.getState()
-  const modified = files.filter((f) => f.path in unsaved)
+  if (!many && ops.attached.has(file.id)) return [attachedItems(file, ops), ...fileItems(files)]
   return [
     [
       ...(many ? [] : [item('Zoom to File', () => ops.focusFile(file.id))]),
@@ -64,6 +69,28 @@ export function filesMenu(files: ExplorerFile[], ops: BoardOps): ContextMenuGrou
         : item(many ? `Hide ${files.length} Files` : 'Hide File', () => ops.hide(targets), { shortcut: 'H' }),
       item(many ? 'Show Only These Files' : 'Show Only This File', () => ops.showOnly(targets)),
     ],
+    many ? [] : [item('Attach to Screen', () => ops.attach(file.id), { shortcut: 'A' })],
+    ...fileItems(files),
+  ]
+}
+
+function attachedItems(file: ExplorerFile, ops: BoardOps): ContextMenuItem[] {
+  const side = ops.attached.get(file.id)
+  return [
+    item('Return to Canvas', () => ops.detach(file.id)),
+    ...(side !== 'left' ? [item('Dock Left', () => ops.dock(file.id, 'left'))] : []),
+    ...(side !== 'right' ? [item('Dock Right', () => ops.dock(file.id, 'right'))] : []),
+    ...(side ? [item('Float', () => ops.dock(file.id, null))] : []),
+  ]
+}
+
+/** What can be done with files wherever they are shown. */
+function fileItems(files: ExplorerFile[]): ContextMenuGroups {
+  const [file] = files
+  const many = files.length > 1
+  const { unsaved } = useApp.getState()
+  const modified = files.filter((f) => f.path in unsaved)
+  return [
     modified.length > 0
       ? [item('Save', () => void (async () => {
           for (const { path } of modified) if (!(await saveFile(path))) return
