@@ -309,9 +309,14 @@ export class Workspace {
             changes.removed.push(known)
           }
         } else if (stat.isDirectory()) {
-          if (process.platform !== 'linux' || this.watchers.has(full)) continue
-          // A new directory: its files may predate the watch, so look inside.
-          this.watchDir(full, false)
+          // A directory that is new to us, by creation or rename: look inside, as
+          // its files may predate the watch, or never be reported one by one.
+          if (process.platform === 'linux') {
+            if (this.watchers.has(full)) continue
+            this.watchDir(full, false)
+          } else if ([...this.known.keys()].some((file) => file.startsWith(full + path.sep))) {
+            continue
+          }
           for (const name of await fs.readdir(full).catch(() => [])) this.enqueue(path.join(full, name))
         } else if (isWanted(this.relative(full))) {
           const known = this.known.get(full)
