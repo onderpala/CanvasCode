@@ -72,10 +72,12 @@ try {
 
   await send('Runtime.enable')
   await until('the Explorer', () => run(`document.querySelectorAll('.explorer__row').length > 10`))
-  await run(`document.querySelector('.explorer__row.is-file').click()`)
-  await until('a live editor with highlighted code', () =>
-    run(`document.querySelectorAll('.tier-live .view-line span[class*=mtk]').length > 5`),
-  )
+  // Clicked again until it works: the first click can land before the canvas is ready.
+  await until('a live editor with highlighted code', async () => {
+    await run(`document.querySelector('.explorer__row.is-file').click()`)
+    await wait(3000)
+    return run(`document.querySelectorAll('.tier-live .view-line span[class*=mtk]').length > 5`)
+  })
   await wait(1500)
   if (errors.length > 0) throw new Error('The page reported errors')
   console.log('Started.')
