@@ -172,13 +172,12 @@ function buildMenu(win: BrowserWindow): void {
           accelerator: 'CmdOrCtrl+B',
           click: sendAction(win, 'toggle-explorer'),
         },
-        { label: 'AI Chat', accelerator: 'CmdOrCtrl+J', click: sendAction(win, 'toggle-chat') },
         {
           label: 'Plugins',
           accelerator: 'CmdOrCtrl+Shift+P',
           click: sendAction(win, 'toggle-plugins'),
         },
-        { label: 'Stats HUD', click: sendAction(win, 'toggle-stats') },
+        { label: 'Performance Stats', click: sendAction(win, 'toggle-stats') },
         {
           label: 'Toggle Light / Dark Theme',
           accelerator: 'CmdOrCtrl+Shift+L',
@@ -194,6 +193,10 @@ function buildMenu(win: BrowserWindow): void {
           click: sendAction(win, 'zoom-reset'),
         },
         { type: 'separator' },
+        { label: 'Naive', click: sendAction(win, 'mode-naive') },
+        { label: 'Counter-scale', click: sendAction(win, 'mode-counter') },
+        { label: 'Overlay', click: sendAction(win, 'mode-overlay') },
+        { type: 'separator' },
         { role: 'toggleDevTools' },
         { role: 'reload' },
       ],
@@ -201,10 +204,6 @@ function buildMenu(win: BrowserWindow): void {
     {
       label: 'Canvas',
       submenu: [
-        { label: 'Naive', click: sendAction(win, 'mode-naive') },
-        { label: 'Counter-scale', click: sendAction(win, 'mode-counter') },
-        { label: 'Overlay', click: sendAction(win, 'mode-overlay') },
-        { type: 'separator' },
         { label: 'Hide Selected Files', click: sendAction(win, 'hide-selected') },
         { label: 'Show All Hidden Files', click: sendAction(win, 'show-hidden') },
         { type: 'separator' },

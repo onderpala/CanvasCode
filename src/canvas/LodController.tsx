@@ -27,7 +27,7 @@ export function LodController() {
   const gpuOn = useApp(selectGpu)
   const width = useStore((s: ReactFlowState) => s.width)
   const height = useStore((s: ReactFlowState) => s.height)
-  // Subscribed so toolbar changes re-run tier assignment immediately, instead
+  // Subscribed so settings changes re-run tier assignment immediately, instead
   // of waiting for the next pan/zoom to happen to change the transform.
   const liveThreshold = useApp((s) => s.liveThreshold)
   const previewThreshold = useApp((s) => s.previewThreshold)

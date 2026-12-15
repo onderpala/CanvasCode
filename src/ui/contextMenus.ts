@@ -140,14 +140,12 @@ export function boardMenu(ops: BoardOps): ContextMenuGroups {
 /** For the bars and panels: what is shown in the window. */
 export function panelsMenu(run: BoardOps['run']): ContextMenuGroups {
   const s = useApp.getState()
-  const tab = (name: string) => s.sidePanelOpen && s.sidePanelTab === name
   const minimap = PLUGIN_LIST.find((p) => p.id === 'minimap')
   return [
     [
       item('Explorer', () => run('toggle-explorer'), { checked: s.explorerOpen, shortcut: 'Ctrl+B' }),
-      item('AI Chat', () => run('toggle-chat'), { checked: tab('chat'), shortcut: 'Ctrl+J' }),
-      item('Plugins', () => run('toggle-plugins'), { checked: tab('plugins'), shortcut: 'Ctrl+Shift+P' }),
-      item('Stats HUD', () => run('toggle-stats'), { checked: s.showStats }),
+      item('Plugins', () => run('toggle-plugins'), { checked: s.pluginsOpen, shortcut: 'Ctrl+Shift+P' }),
+      item('Performance Stats', () => run('toggle-stats'), { checked: s.showStats }),
       ...(minimap
         ? [item(minimap.name, () => run('plugin:minimap'), { checked: !!s.plugins.minimap })]
         : []),
@@ -172,13 +170,5 @@ export function textMenu(): ContextMenuItem[] {
     item('Copy', command('copy'), { shortcut: 'Ctrl+C' }),
     item('Paste', command('paste'), { shortcut: 'Ctrl+V' }),
     item('Select All', command('selectAll'), { shortcut: 'Ctrl+A' }),
-  ]
-}
-
-export function messageMenu(message: string): ContextMenuItem[] {
-  const selection = window.getSelection()?.toString() ?? ''
-  return [
-    ...(selection ? [item('Copy', () => copyText(selection), { shortcut: 'Ctrl+C' })] : []),
-    item('Copy Message', () => copyText(message)),
   ]
 }

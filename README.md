@@ -34,7 +34,7 @@ text goes blurry, and — worse — Monaco's hit-testing computes from
 `getBoundingClientRect()`, which no longer matches its internal layout, so the
 caret lands somewhere other than where you clicked.
 
-The toolbar switches between three answers. Zoom to ~0.4 and ~2.0 in each, then
+The View menu switches between three answers. Zoom to ~0.4 and ~2.0 in each, then
 click into the middle of a line of text and watch where the caret lands.
 
 | Mode | What it does | Watch for |
@@ -43,14 +43,15 @@ click into the middle of a line of text and watch where the caret lands.
 | **Counter-scale** | Monaco is laid out at `fontSize × settledZoom` inside a wrapper scaled by `1 / settledZoom` | Net transform on the editor box is ~1, so text rasterises true-size *and* hit-testing stays honest |
 | **Overlay** | Editors live outside the transformed viewport, positioned by hand from each node's screen rect | Always crisp by construction — but we now own positioning, clipping and z-order, recomputed per frame |
 
-Counter-scale is the current default because it keeps editors inside the canvas
+Naive is the default: clicks turned out to be accurate (see below), and the text
+is only softer away from 100% zoom. Counter-scale keeps editors inside the canvas
 (so clipping, z-order and node chrome are free) while still landing on a net
 transform of 1. Overlay is the fallback if it turns out to break somewhere
 counter-scale can't be patched.
 
 ### Measured with **Test clicks**
 
-The toolbar's **Test clicks** button runs an automated click-to-caret check over
+*Canvas → Run Click Test* runs an automated click-to-caret check over
 every live editor: it takes a known visible glyph, computes its visual screen
 position from Monaco's layout coords × the DOM's real scale, asks Monaco what
 position a click there resolves to (`getTargetAtClientPoint`), and reports the
@@ -77,7 +78,7 @@ mid-gesture — which is whenever you'd actually be clicking.
 ## The other half: level of detail
 
 The zoom fix is worthless if you can't afford the editors in the first place.
-Three tiers, switched on zoom, with the thresholds live on the toolbar:
+Three tiers, switched on zoom, with the thresholds in the View menu:
 
 - **block** (`< 0.25`) — filename plus a shape sketch. No text, no tokenizer.
 - **preview** (`0.25 – 0.6`) — real syntax colours via `monaco.editor.colorize`,
@@ -134,39 +135,33 @@ a threshold, not while the viewport is merely moving.
 
 ## What to look for
 
-The stats panel (top right) reports FPS, frame p95 / max and slow-frame count
+*View → Performance Stats* (off by default) reports FPS, frame p95 / max and slow-frame count
 (>25 ms), live editor count vs pool slots, model count, and the per-tier
-breakdown. **Test clicks** adds a hit-test row and verdict for the last run.
+breakdown. *Run Click Test* adds a hit-test row and verdict for the last run.
 
 Things worth trying:
 
 1. Zoom out to see all 43 nodes → confirm live editors stays at the pool cap and FPS holds.
 2. Pan fast at high zoom → the pool should rotate editors without stutter.
 3. Drop the pool to 1 and zoom in → only the centre node should be live.
-4. Set `Live @` to 0.2 in **naive** mode → many blurry editors, the failure mode in one view.
+4. Set *Live from zoom* to 20% in **naive** mode → many blurry editors, the failure mode in one view.
 5. Click into text at zoom 0.5 in **naive** vs **counter-scale** → the whole point of the spike.
 6. Edit the twin node → shared-model buffer sync.
 7. **Open folder…** → load a real codebase instead of the synthetic files.
-8. **Test clicks** in each mode at ~0.5× and ~2× → the measured caret drift in px/columns appears in the stats panel.
+8. *Run Click Test* in each mode at ~0.5× and ~2× → the measured caret drift in px/columns appears in the stats panel.
 
-## App shell: menus, panels, plugins, AI chat
+## App shell: menus, panels, plugins
 
 The window is laid out as an application shell around the canvas:
 
 - **Menu bar** — doubles as the title bar of the frameless window: drag it to
-  move, window buttons on the right. Holds the `File / View / Canvas / Plugins /
-  Help` menus; a hidden native menu supplies the keyboard shortcuts (`menu:action` IPC). File: open folder,
-  reset board, quit. View: toggle Explorer / AI Chat / Plugins / Stats HUD,
-  zoom controls. Canvas: zoom mode, click test. Plugins: quick toggles.
+  move, window buttons on the right. Holds the `File / View / Canvas / Help` menus; a hidden native menu supplies the keyboard shortcuts (`menu:action` IPC). File: open folder,
+  reset board, quit. View: Explorer, Plugins, performance stats, theme, zoom controls,
+  editor zoom mode and level-of-detail sliders. Canvas: hiding, tidying, click test.
 - **Explorer** (left) — folder tree with the same folder colours as the board.
   Clicking a file centres and selects it, selecting a file on the canvas reveals
   it in the tree, and the target icon on a folder zooms to that folder. A green
   dot marks files open in a live editor. Arrow keys, Home/End and Enter work.
-- **AI Chat** (right tab) — message panel backed by `src/chat/assistant.ts`, a
-  local command interpreter (`status`, `switch to overlay mode`, `test clicks`,
-  `zoom in`, `fit view`, `enable/disable <plugin>`, `focus <file>`, `/help`).
-  It sits behind a single `respondToChat(text, ctx)` function so a real LLM
-  provider can replace it without touching the UI.
 - **Working on real files** — **Open folder…** shows up to 2,000 source files,
   those nearest the top folder first, and says so when there are more. In a git
   repository it follows `.gitignore`. Files over 400 KB, links and anything that
@@ -181,20 +176,19 @@ The window is laid out as an application shell around the canvas:
   hides everything else, `Shift+H` shows everything. Reopening a folder starts
   with nothing hidden.
 - **Right-click menus** — on cards, folders, live editors, empty canvas,
-  Explorer rows, text fields, chat messages and the bars around them.
+  Explorer rows, text fields and the bars around them.
 - **Folder regions** — opening a folder lays its files out by directory and
   draws every folder as a nested, tinted area (one hue per branch).
   Click a folder name to zoom to it, drag the name to move everything inside.
   Regions are derived from the file positions, so they follow moves and resizes.
-- **Plugins** (right tab) — registry of built-in feature flags
+- **Plugins** (right panel, closed by default) — registry of built-in feature flags
   (`src/plugins/registry.ts`): GPU Canvas, Folder Regions, Canvas Minimap, Dotted Grid, Language Accents,
-  Line Metrics. Toggle from the panel, the Plugins menu, or chat
-  (`disable minimap`).
+  Line Metrics. Toggle them in the panel.
 - **Theme & windows** — light / dark theme from the `View` menu,
-  `Ctrl/Cmd+Shift+L` or chat (`theme light`); selection reveals resize
+  or `Ctrl/Cmd+Shift+L`; selection reveals resize
   handles on every canvas window (min 260×160), committed on release.
 - **Keyboard shortcuts** — `?` opens the shortcuts dialog; `1/2/3` switch zoom
-  mode, `F` fits view, `Ctrl/Cmd+O/B/J/Shift+P/0` mirror the menus (in Electron
+  mode, `F` fits view, `Ctrl/Cmd+O/B/Shift+P/0` mirror the menus (in Electron
   the native menu owns modifier shortcuts; in the browser dev server the in-app
   handler does).
 
@@ -221,10 +215,8 @@ src/canvas/LodController  per-frame tier assignment + zoom settling
 src/canvas/FileNode.tsx   the three tiers, naive/counter modes
 src/canvas/OverlayLayer   overlay mode
 src/plugins/registry.ts   built-in plugin descriptors / defaults
-src/chat/assistant.ts     local chat command interpreter (LLM seam)
 src/ui/AppMenuBar.tsx     in-app menu bar + panel toggles
 src/ui/Explorer.tsx       folder tree panel
-src/ui/ChatPanel.tsx      AI chat panel
 src/ui/PluginsPanel.tsx   plugin cards + switches
 src/ui/ShortcutsModal.tsx keyboard shortcuts dialog
 src/store.ts              app state

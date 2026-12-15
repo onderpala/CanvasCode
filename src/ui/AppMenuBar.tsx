@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApp } from '../store'
-import { PLUGIN_LIST } from '../plugins/registry'
 import type { AppAction } from './actions'
 import { WindowControls } from './WindowControls'
 
@@ -11,6 +10,19 @@ interface MenuItem {
   checked?: boolean
   disabled?: boolean
   separator?: boolean
+  /** Title of the group that follows. */
+  heading?: string
+  slider?: Slider
+}
+
+interface Slider {
+  label: string
+  hint: string
+  value: number
+  min: number
+  max: number
+  step: number
+  onChange: (value: number) => void
 }
 
 interface MenuDef {
@@ -32,9 +44,11 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount }: AppMenuBarP
   const mode = useApp((s) => s.mode)
   const showStats = useApp((s) => s.showStats)
   const explorerOpen = useApp((s) => s.explorerOpen)
-  const sidePanelOpen = useApp((s) => s.sidePanelOpen)
-  const sidePanelTab = useApp((s) => s.sidePanelTab)
-  const plugins = useApp((s) => s.plugins)
+  const pluginsOpen = useApp((s) => s.pluginsOpen)
+  const poolMax = useApp((s) => s.poolMax)
+  const liveThreshold = useApp((s) => s.liveThreshold)
+  const previewThreshold = useApp((s) => s.previewThreshold)
+  const { setPoolMax, setLiveThreshold, setPreviewThreshold } = useApp.getState()
   const theme = useApp((s) => s.theme)
   const unsavedCount = useApp((s) => Object.keys(s.unsaved).length)
 
@@ -74,18 +88,12 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount }: AppMenuBarP
       items: [
         { label: 'Explorer', shortcut: 'Ctrl+B', action: 'toggle-explorer', checked: explorerOpen },
         {
-          label: 'AI Chat',
-          shortcut: 'Ctrl+J',
-          action: 'toggle-chat',
-          checked: sidePanelOpen && sidePanelTab === 'chat',
-        },
-        {
           label: 'Plugins',
           shortcut: 'Ctrl+Shift+P',
           action: 'toggle-plugins',
-          checked: sidePanelOpen && sidePanelTab === 'plugins',
+          checked: pluginsOpen,
         },
-        { label: 'Stats HUD', action: 'toggle-stats', checked: showStats },
+        { label: 'Performance Stats', action: 'toggle-stats', checked: showStats },
         {
           label: 'Light theme',
           shortcut: 'Ctrl+Shift+L',
@@ -97,36 +105,43 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount }: AppMenuBarP
         { label: 'Zoom Out', shortcut: 'Ctrl+-', action: 'zoom-out' },
         { label: 'Fit View', shortcut: 'F', action: 'fit-view' },
         { label: 'Reset Zoom (100%)', shortcut: 'Ctrl+0', action: 'zoom-reset' },
+        { heading: 'Editor zoom mode' },
+        { label: 'Naive', shortcut: '1', action: 'mode-naive', checked: mode === 'naive' },
+        { label: 'Counter-scale', shortcut: '2', action: 'mode-counter', checked: mode === 'counter' },
+        { label: 'Overlay', shortcut: '3', action: 'mode-overlay', checked: mode === 'overlay' },
+        { heading: 'Detail' },
+        {
+          slider: {
+            label: 'Live editors',
+            hint: 'How many files can be open in a live editor at once',
+            value: poolMax, min: 1, max: 16, step: 1, onChange: setPoolMax,
+          },
+        },
+        {
+          slider: {
+            label: 'Live from zoom',
+            hint: 'Files become editable from this zoom on',
+            value: liveThreshold, min: 0.2, max: 1.5, step: 0.05, onChange: setLiveThreshold,
+          },
+        },
+        {
+          slider: {
+            label: 'Preview from zoom',
+            hint: 'Files show their code from this zoom on',
+            value: previewThreshold, min: 0.05, max: 0.8, step: 0.05, onChange: setPreviewThreshold,
+          },
+        },
       ],
     },
     {
       id: 'canvas',
       label: 'Canvas',
       items: [
-        { label: 'Naive', shortcut: '1', action: 'mode-naive', checked: mode === 'naive' },
-        { label: 'Counter-scale', shortcut: '2', action: 'mode-counter', checked: mode === 'counter' },
-        { label: 'Overlay', shortcut: '3', action: 'mode-overlay', checked: mode === 'overlay' },
-        { separator: true },
         { label: 'Hide Selected Files', shortcut: 'H', action: 'hide-selected', disabled: selectedCount === 0 },
         { label: 'Show All Hidden Files', shortcut: 'Shift+H', action: 'show-hidden', disabled: hiddenCount === 0 },
         { separator: true },
         { label: 'Tidy Up Board', action: 'tidy' },
         { label: 'Run Click Test', action: 'self-test' },
-      ],
-    },
-    {
-      id: 'plugins',
-      label: 'Plugins',
-      items: [
-        ...PLUGIN_LIST.map(
-          (p): MenuItem => ({
-            label: p.name,
-            action: `plugin:${p.id}`,
-            checked: !!plugins[p.id],
-          }),
-        ),
-        { separator: true },
-        { label: 'Manage Plugins…', action: 'open-plugins' },
       ],
     },
     {
@@ -141,9 +156,6 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount }: AppMenuBarP
     setOpenMenu(null)
     onAction(item.action)
   }
-
-  const chatActive = sidePanelOpen && sidePanelTab === 'chat'
-  const pluginsActive = sidePanelOpen && sidePanelTab === 'plugins'
 
   return (
     <div
@@ -184,6 +196,12 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount }: AppMenuBarP
                   {menu.items.map((item, i) =>
                     item.separator ? (
                       <div key={`sep-${i}`} className="menubar__sep" role="separator" />
+                    ) : item.heading ? (
+                      <div key={item.heading} className="menubar__heading">
+                        {item.heading}
+                      </div>
+                    ) : item.slider ? (
+                      <SliderRow key={item.slider.label} {...item.slider} />
                     ) : (
                       <button
                         key={item.label}
@@ -212,6 +230,16 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount }: AppMenuBarP
       <div className="menubar__spacer" />
 
       <div className="menubar__toggles">
+        {hiddenCount > 0 && (
+          <button
+            type="button"
+            className="menubar__toggle menubar__hidden"
+            onClick={() => onAction('show-hidden')}
+            title="Show all hidden files (Shift+H)"
+          >
+            {hiddenCount.toLocaleString('en')} hidden <span>Show all</span>
+          </button>
+        )}
         <button
           type="button"
           className={`menubar__toggle${explorerOpen ? ' is-active' : ''}`}
@@ -222,15 +250,7 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount }: AppMenuBarP
         </button>
         <button
           type="button"
-          className={`menubar__toggle${chatActive ? ' is-active' : ''}`}
-          onClick={() => onAction('toggle-chat')}
-          title="Toggle AI Chat (Ctrl+J)"
-        >
-          AI Chat
-        </button>
-        <button
-          type="button"
-          className={`menubar__toggle${pluginsActive ? ' is-active' : ''}`}
+          className={`menubar__toggle${pluginsOpen ? ' is-active' : ''}`}
           onClick={() => onAction('toggle-plugins')}
           title="Toggle Plugins (Ctrl+Shift+P)"
         >
@@ -239,5 +259,22 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount }: AppMenuBarP
       </div>
       <WindowControls />
     </div>
+  )
+}
+
+function SliderRow({ label, hint, value, min, max, step, onChange }: Slider) {
+  return (
+    <label className="menubar__slider" title={hint}>
+      <span>{label}</span>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+      <output>{step < 1 ? `${Math.round(value * 100)}%` : value}</output>
+    </label>
   )
 }

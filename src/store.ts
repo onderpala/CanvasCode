@@ -20,9 +20,6 @@ export type ZoomMode = 'naive' | 'counter' | 'overlay'
 /** What a node is currently rendered as. Cost per tier differs by ~100x. */
 export type Tier = 'block' | 'preview' | 'live'
 
-/** Right-hand dock tab. */
-export type PanelTab = 'chat' | 'plugins'
-
 /** Light / dark colour scheme. */
 export type Theme = 'dark' | 'light'
 
@@ -65,8 +62,7 @@ interface AppState {
 
   /** App shell layout. */
   explorerOpen: boolean
-  sidePanelOpen: boolean
-  sidePanelTab: PanelTab
+  pluginsOpen: boolean
   /** Plugin feature flags, keyed by PluginId. */
   plugins: Record<string, boolean>
 
@@ -95,12 +91,9 @@ interface AppState {
   setLiveThreshold: (n: number) => void
   setPreviewThreshold: (n: number) => void
   toggleStats: () => void
-  setTheme: (theme: Theme) => void
   toggleTheme: () => void
   toggleExplorer: () => void
-  toggleSidePanel: (tab?: PanelTab) => void
-  openSidePanel: (tab: PanelTab) => void
-  setPluginEnabled: (id: string, enabled: boolean) => void
+  togglePluginsPanel: () => void
   togglePlugin: (id: string) => void
   setUnsaved: (path: string, unsaved: boolean) => void
   clearUnsaved: () => void
@@ -113,17 +106,16 @@ interface AppState {
 }
 
 export const useApp = create<AppState>((set) => ({
-  mode: 'counter',
+  mode: 'naive',
   poolMax: 6,
   liveThreshold: 0.6,
   previewThreshold: 0.25,
   baseFontSize: 12,
-  showStats: true,
+  showStats: false,
 
   theme: readStoredTheme(),
   explorerOpen: true,
-  sidePanelOpen: true,
-  sidePanelTab: 'chat',
+  pluginsOpen: false,
   plugins: { ...DEFAULT_PLUGINS },
 
   unsaved: {},
@@ -153,14 +145,6 @@ export const useApp = create<AppState>((set) => ({
   setLiveThreshold: (liveThreshold) => set({ liveThreshold }),
   setPreviewThreshold: (previewThreshold) => set({ previewThreshold }),
   toggleStats: () => set((s) => ({ showStats: !s.showStats })),
-  setTheme: (theme) => {
-    try {
-      localStorage.setItem('canvascode:theme', theme)
-    } catch {
-      /* ignore */
-    }
-    set({ theme })
-  },
   toggleTheme: () =>
     set((s) => {
       const theme: Theme = s.theme === 'dark' ? 'light' : 'dark'
@@ -172,15 +156,7 @@ export const useApp = create<AppState>((set) => ({
       return { theme }
     }),
   toggleExplorer: () => set((s) => ({ explorerOpen: !s.explorerOpen })),
-  toggleSidePanel: (tab) =>
-    set((s) => {
-      if (!tab) return { sidePanelOpen: !s.sidePanelOpen }
-      if (s.sidePanelOpen && s.sidePanelTab === tab) return { sidePanelOpen: false }
-      return { sidePanelOpen: true, sidePanelTab: tab }
-    }),
-  openSidePanel: (sidePanelTab) => set({ sidePanelOpen: true, sidePanelTab }),
-  setPluginEnabled: (id, enabled) =>
-    set((s) => ({ plugins: { ...s.plugins, [id]: enabled } })),
+  togglePluginsPanel: () => set((s) => ({ pluginsOpen: !s.pluginsOpen })),
   togglePlugin: (id) =>
     set((s) => ({ plugins: { ...s.plugins, [id]: !s.plugins[id] } })),
   setUnsaved: (path, unsaved) =>

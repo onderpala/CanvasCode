@@ -96,7 +96,7 @@ function testEditor(owner: string, editor: MonacoEditor.IStandaloneCodeEditor): 
   // Find a line whose text is visible both inside Monaco's scroll viewport
   // and on screen: at high zoom a node is taller than the window, and
   // getTargetAtClientPoint returns null for points outside the editor's
-  // visible viewport (or clipped by the canvas / covered by the toolbar).
+  // visible viewport (or clipped by the canvas / covered by a panel).
   let target: {
     line: number
     column: number
@@ -132,7 +132,7 @@ function testEditor(owner: string, editor: MonacoEditor.IStandaloneCodeEditor): 
   }
   if (!target) {
     // Partially off-screen node, or its only visible sliver sits under the
-    // toolbar / stats panel — not a hit-test failure, just not clickable.
+    // menu / stats panel — not a hit-test failure, just not clickable.
     return {
       id,
       ok: true,

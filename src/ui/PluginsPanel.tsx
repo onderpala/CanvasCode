@@ -1,18 +1,21 @@
 import { PLUGIN_LIST } from '../plugins/registry'
 import { useApp } from '../store'
 
-export function PluginsPanel() {
+export function PluginsPanel({ onClose }: { onClose: () => void }) {
   const plugins = useApp((s) => s.plugins)
   const togglePlugin = useApp((s) => s.togglePlugin)
   const enabledCount = PLUGIN_LIST.filter((p) => plugins[p.id]).length
 
   return (
-    <div className="plugins-panel">
-      <div className="plugins-panel__summary">
-        <span>
-          {enabledCount} of {PLUGIN_LIST.length} enabled
+    <aside className="side-panel plugins-panel" aria-label="Plugins">
+      <div className="panel-head">
+        <span className="panel-head__title">Plugins</span>
+        <span className="panel-head__count">
+          {enabledCount} of {PLUGIN_LIST.length} on
         </span>
-        <span className="plugins-panel__source">Built-in</span>
+        <button type="button" className="side-panel__close" aria-label="Close plugins" onClick={onClose}>
+          ×
+        </button>
       </div>
       <div className="plugins-panel__list">
         {PLUGIN_LIST.map((p) => {
@@ -44,10 +47,6 @@ export function PluginsPanel() {
           )
         })}
       </div>
-      <div className="plugins-panel__footer">
-        Plugins are feature flags read from the store. Try asking the assistant:
-        <code>disable minimap</code> or <code>enable line-metrics</code>.
-      </div>
-    </div>
+    </aside>
   )
 }

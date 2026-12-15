@@ -23,11 +23,9 @@ import '@xyflow/react/dist/style.css'
 import { FileNode, type FileNodeType } from './canvas/FileNode'
 import { LodController } from './canvas/LodController'
 import { OverlayLayer } from './canvas/OverlayLayer'
-import { Toolbar } from './ui/Toolbar'
 import { Stats } from './ui/Stats'
 import { AppMenuBar } from './ui/AppMenuBar'
 import { Explorer, type ExplorerFile } from './ui/Explorer'
-import { ChatPanel, type ChatMessage } from './ui/ChatPanel'
 import { PluginsPanel } from './ui/PluginsPanel'
 import { ShortcutsModal } from './ui/ShortcutsModal'
 import type { AppAction } from './ui/actions'
@@ -36,7 +34,6 @@ import {
   boardMenu,
   filesMenu,
   folderMenu,
-  messageMenu,
   panelsMenu,
   textMenu,
   type BoardOps,
@@ -71,7 +68,6 @@ import { byPath, layoutNodes, placeByFolder, placeReturning, toItem } from './ca
 import { SceneLayer } from './canvas/SceneLayer'
 import { GridBackground } from './canvas/GridBackground'
 import { scheduleCanvasWork } from './canvas/workQueue'
-import { respondToChat, type AssistantContext } from './chat/assistant'
 
 interface CanvasBridge {
   platform?: string
@@ -97,20 +93,6 @@ const nodeTypes = { file: FileNode }
 /** Breathing room around the board when fitting it, as a fraction of the viewport. */
 const FIT_PADDING = 0.06
 const NO_REGIONS: FolderRegion[] = []
-
-const WELCOME_MESSAGE: ChatMessage = {
-  id: 'welcome',
-  role: 'assistant',
-  text:
-    "Hi — I'm the built-in CanvasCode assistant. I can switch zoom modes, run the click test, " +
-    'toggle panels and plugins, and report canvas stats. Type /help to see every command.',
-}
-
-function newId(): string {
-  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(16).slice(2)}`
-}
 
 let fileSeq = 0
 
@@ -170,9 +152,7 @@ function useExplorerFiles(nodes: FileNodeType[]): ExplorerFile[] {
 export default function App() {
   const [nodes, setNodes, onNodesChange] = useNodesState<FileNodeType>(generateNodes())
   const [edges, setEdges, onEdgesChange] = useEdgesState<never>([])
-  const [loading, setLoading] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
-  const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MESSAGE])
 
   const flowRef = useRef<ReactFlowInstance<FileNodeType, never> | null>(null)
   const nodesRef = useRef(nodes)
@@ -180,8 +160,7 @@ export default function App() {
 
   const poolMax = useApp((s) => s.poolMax)
   const explorerOpen = useApp((s) => s.explorerOpen)
-  const sidePanelOpen = useApp((s) => s.sidePanelOpen)
-  const sidePanelTab = useApp((s) => s.sidePanelTab)
+  const pluginsOpen = useApp((s) => s.pluginsOpen)
   const plugins = useApp((s) => s.plugins)
   const theme = useApp((s) => s.theme)
   const notice = useApp((s) => s.notice)
@@ -349,7 +328,6 @@ export default function App() {
       alert('Folder loading needs the Electron shell — run `npm start`, not the browser dev server.')
       return
     }
-    setLoading(true)
     const { notify } = useApp.getState()
     try {
       const opened = await window.canvas.openFolder()
@@ -369,8 +347,6 @@ export default function App() {
       notify(describeFolder(opened))
     } catch (error) {
       notify(`Could not open the folder: ${error instanceof Error ? error.message : error}`)
-    } finally {
-      setLoading(false)
     }
   }, [startBoard])
 
@@ -431,7 +407,9 @@ export default function App() {
   }, [setNodes, fitBoard, visibleNow])
 
   const selfTest = useCallback(() => {
-    const { mode, zoom, settledZoom, setSelfTest } = useApp.getState()
+    const { mode, zoom, settledZoom, setSelfTest, showStats, toggleStats } = useApp.getState()
+    // The result is shown in the stats panel.
+    if (!showStats) toggleStats()
     setSelfTest(runHitTest(mode, zoom, settledZoom))
   }, [])
 
@@ -484,23 +462,6 @@ export default function App() {
 
   const nodeActions = useMemo(() => ({ setNodeSize }), [setNodeSize])
 
-  const focusByName = useCallback(
-    (query: string): string | null => {
-      const q = query.trim().toLowerCase()
-      if (!q) return null
-      const list = nodesRef.current
-      const match =
-        list.find((n) => n.data.name.toLowerCase() === q) ??
-        list.find(
-          (n) => n.data.name.toLowerCase().includes(q) || n.data.path.toLowerCase().includes(q),
-        )
-      if (!match) return null
-      focusNode(match.id)
-      return match.data.name
-    },
-    [focusNode],
-  )
-
   const runAction = useCallback(
     (action: string) => {
       const store = useApp.getState()
@@ -545,17 +506,8 @@ export default function App() {
         case 'toggle-explorer':
           store.toggleExplorer()
           break
-        case 'toggle-chat':
-          store.toggleSidePanel('chat')
-          break
-        case 'open-chat':
-          store.openSidePanel('chat')
-          break
         case 'toggle-plugins':
-          store.toggleSidePanel('plugins')
-          break
-        case 'open-plugins':
-          store.openSidePanel('plugins')
+          store.togglePluginsPanel()
           break
         case 'toggle-stats':
           store.toggleStats()
@@ -621,8 +573,6 @@ export default function App() {
       open(file ? filesMenu([file], ops) : folderMenu(key.slice(2), ops))
       return
     }
-    const bubble = target.closest('.chat__bubble')
-    if (bubble) return open([messageMenu(bubble.textContent ?? '')])
     const editor = target.closest('.monaco-editor')
     if (!editor && target.closest('textarea, input:not([type="range"])')) return open([textMenu()])
     if (target.closest('.explorer__list')) return open(boardMenu(ops))
@@ -698,11 +648,6 @@ export default function App() {
         runAction('toggle-explorer')
         return
       }
-      if (mod && key === 'j') {
-        e.preventDefault()
-        runAction('toggle-chat')
-        return
-      }
       if (mod && (key === '=' || key === '+')) {
         e.preventDefault()
         runAction('zoom-in')
@@ -730,41 +675,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [runAction])
 
-  const assistantCtx = useMemo<AssistantContext>(
-    () => ({
-      zoomIn: () => {
-        void flowRef.current?.zoomIn({ duration: 150 })
-      },
-      zoomOut: () => {
-        void flowRef.current?.zoomOut({ duration: 150 })
-      },
-      resetZoom: () => {
-        void flowRef.current?.zoomTo(1, { duration: 150 })
-      },
-      fitView: () => fitBoard(visibleNow()),
-      openFolder,
-      resetBoard: reset,
-      runSelfTest: selfTest,
-      focusByName,
-    }),
-    [openFolder, reset, selfTest, focusByName, fitBoard, visibleNow],
-  )
-
-  const handleSend = useCallback(
-    async (text: string) => {
-      setMessages((prev) => [...prev, { id: newId(), role: 'user', text }])
-      const reply = await respondToChat(text, assistantCtx)
-      setMessages((prev) => [...prev, { id: newId(), role: 'assistant', text: reply }])
-    },
-    [assistantCtx],
-  )
-
   const minimapOn = !!plugins.minimap
   const regionsOn = !!plugins['folder-regions']
   const gridOn = !!plugins['grid-background']
   const gpuOn = useApp(selectGpu)
-
-  const closeSidePanel = useCallback(() => useApp.getState().toggleSidePanel(), [])
 
   return (
     <div className="app" onContextMenu={onContextMenu}>
@@ -774,6 +688,7 @@ export default function App() {
           <Explorer
             files={explorerFiles}
             selectedId={selectedId}
+            totalFiles={totalFiles}
             hidden={hidden}
             onSetHidden={setHidden}
             onFocusFile={focusNode}
@@ -782,16 +697,6 @@ export default function App() {
         )}
 
         <main className="app__main">
-          <Toolbar
-            onOpenFolder={openFolder}
-            onReset={reset}
-            onSelfTest={selfTest}
-            loading={loading}
-            fileCount={nodes.length}
-            totalFiles={totalFiles}
-            hiddenCount={hidden.size}
-            onShowHidden={() => runAction('show-hidden')}
-          />
           <div className={`canvas-wrap${gpuOn ? ' gpu-canvas' : ''}`} onPointerMove={onCanvasPointerMove}>
             <NodeActionsContext.Provider value={nodeActions}>
             <ReactFlow
@@ -842,7 +747,7 @@ export default function App() {
             {nodes.length > 0 && visible.length === 0 && (
               <div className="board-empty">
                 <p>Every file is hidden.</p>
-                <button type="button" className="toolbar__button" onClick={() => runAction('show-hidden')}>
+                <button type="button" className="button" onClick={() => runAction('show-hidden')}>
                   Show all files
                 </button>
               </div>
@@ -858,46 +763,7 @@ export default function App() {
           </div>
         </main>
 
-        {sidePanelOpen && (
-          <aside className="side-panel" aria-label="Assistant and plugins">
-            <div className="side-panel__tabs" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sidePanelTab === 'chat'}
-                className={`side-panel__tab${sidePanelTab === 'chat' ? ' is-active' : ''}`}
-                onClick={() => useApp.getState().openSidePanel('chat')}
-              >
-                AI Chat
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sidePanelTab === 'plugins'}
-                className={`side-panel__tab${sidePanelTab === 'plugins' ? ' is-active' : ''}`}
-                onClick={() => useApp.getState().openSidePanel('plugins')}
-              >
-                Plugins
-              </button>
-              <span className="side-panel__spacer" />
-              <button
-                type="button"
-                className="side-panel__close"
-                aria-label="Close side panel"
-                onClick={closeSidePanel}
-              >
-                ×
-              </button>
-            </div>
-            <div className="side-panel__body">
-              {sidePanelTab === 'chat' ? (
-                <ChatPanel messages={messages} onSend={handleSend} />
-              ) : (
-                <PluginsPanel />
-              )}
-            </div>
-          </aside>
-        )}
+        {pluginsOpen && <PluginsPanel onClose={() => runAction('toggle-plugins')} />}
       </div>
 
       {menu && <ContextMenu {...menu} onClose={closeMenu} />}

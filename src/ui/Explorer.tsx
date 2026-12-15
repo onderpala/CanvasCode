@@ -24,6 +24,8 @@ export interface ExplorerFile {
 interface ExplorerProps {
   files: ExplorerFile[]
   selectedId: string | null
+  /** Files found in the opened folder, when that is more than the board holds. */
+  totalFiles: number
   /** Files not shown on the canvas; they stay listed here. */
   hidden: ReadonlySet<string>
   onSetHidden: (targets: Target[], hidden: boolean) => void
@@ -73,6 +75,7 @@ const NOTHING: ReadonlySet<string> = new Set()
 export const Explorer = memo(function Explorer({
   files,
   selectedId,
+  totalFiles,
   hidden,
   onSetHidden,
   onFocusFile,
@@ -233,7 +236,10 @@ export const Explorer = memo(function Explorer({
     <aside className="explorer" aria-label="Workspace explorer">
       <div className="panel-head">
         <span className="panel-head__title">Explorer</span>
-        <span className="panel-head__count">{files.length.toLocaleString('en')} files</span>
+        <span className="panel-head__count">
+          {files.length.toLocaleString('en')}
+          {totalFiles > files.length && ` of ${totalFiles.toLocaleString('en')}`} files
+        </span>
         <button
           type="button"
           className="explorer__collapse"

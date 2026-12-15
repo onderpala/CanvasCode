@@ -77,7 +77,3 @@ export const PLUGIN_LIST: PluginDef[] = [
 export const DEFAULT_PLUGINS: Record<string, boolean> = Object.fromEntries(
   PLUGIN_LIST.map((p) => [p.id, p.defaultEnabled]),
 )
-
-export function getPlugin(id: string): PluginDef | undefined {
-  return PLUGIN_LIST.find((p) => p.id === id)
-}

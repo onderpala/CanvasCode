@@ -6,7 +6,6 @@ const SHORTCUTS: Array<[string, string]> = [
   ['Ctrl/Cmd + Shift + S', 'Save all files'],
   ['Ctrl/Cmd + Shift + R', 'Reset board'],
   ['Ctrl/Cmd + B', 'Toggle Explorer'],
-  ['Ctrl/Cmd + J', 'Toggle AI Chat'],
   ['Ctrl/Cmd + Shift + P', 'Toggle Plugins panel'],
   ['Ctrl/Cmd + Shift + L', 'Toggle light / dark theme'],
   ['1 / 2 / 3', 'Switch mode: Naive / Counter-scale / Overlay'],

@@ -52,7 +52,7 @@ export function Stats() {
       )}
       <div className="stats__rule" />
       <div className="stats__hint">
-        {mode === 'naive' && 'Zoom out, then click into text — the caret lands in the wrong place.'}
+        {mode === 'naive' && 'Text can look soft away from 100% zoom; clicks still land where you point.'}
         {mode === 'counter' && 'Text should stay crisp at any zoom once the gesture settles.'}
         {mode === 'overlay' && 'Always crisp; positioning is recomputed per frame.'}
       </div>
