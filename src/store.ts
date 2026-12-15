@@ -70,6 +70,11 @@ interface AppState {
   /** Plugin feature flags, keyed by PluginId. */
   plugins: Record<string, boolean>
 
+  /** Paths of files with unsaved edits. */
+  unsaved: Readonly<Record<string, true>>
+  /** One-line message shown over the canvas until dismissed. */
+  notice: string | null
+
   /** The WebGL scene is up; until then, or without WebGL2, the DOM tiers draw. */
   gpuReady: boolean
 
@@ -77,7 +82,7 @@ interface AppState {
   zoom: number
   /** Zoom debounced to gesture-end; drives Monaco font size so we don't relayout per frame. */
   settledZoom: number
-  /** Per-node LOD tier, recomputed by LodController. */
+  /** Per-node LOD tier, recomputed by LodController. Nodes left out are 'block'. */
   tierById: Record<string, Tier>
   /** Nodes that currently hold a pooled editor, nearest-to-viewport-centre first. */
   liveIds: string[]
@@ -97,6 +102,9 @@ interface AppState {
   openSidePanel: (tab: PanelTab) => void
   setPluginEnabled: (id: string, enabled: boolean) => void
   togglePlugin: (id: string) => void
+  setUnsaved: (path: string, unsaved: boolean) => void
+  clearUnsaved: () => void
+  notify: (notice: string | null) => void
   setGpuReady: (ready: boolean) => void
   setZoom: (zoom: number, settledZoom: number) => void
   setLod: (tierById: Record<string, Tier>, liveIds: string[]) => void
@@ -117,6 +125,9 @@ export const useApp = create<AppState>((set) => ({
   sidePanelOpen: true,
   sidePanelTab: 'chat',
   plugins: { ...DEFAULT_PLUGINS },
+
+  unsaved: {},
+  notice: null,
 
   gpuReady: false,
 
@@ -172,6 +183,16 @@ export const useApp = create<AppState>((set) => ({
     set((s) => ({ plugins: { ...s.plugins, [id]: enabled } })),
   togglePlugin: (id) =>
     set((s) => ({ plugins: { ...s.plugins, [id]: !s.plugins[id] } })),
+  setUnsaved: (path, unsaved) =>
+    set((s) => {
+      if (unsaved === path in s.unsaved) return s
+      const next = { ...s.unsaved }
+      if (unsaved) next[path] = true
+      else delete next[path]
+      return { unsaved: next }
+    }),
+  clearUnsaved: () => set({ unsaved: {} }),
+  notify: (notice) => set({ notice }),
   setGpuReady: (gpuReady) => set({ gpuReady }),
   setZoom: (zoom, settledZoom) => set({ zoom, settledZoom }),
   setLod: (tierById, liveIds) => set({ tierById, liveIds }),

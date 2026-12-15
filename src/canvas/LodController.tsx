@@ -1,11 +1,14 @@
 import { useEffect, useRef } from 'react'
 import { useStore, type ReactFlowState } from '@xyflow/react'
-import { useApp, type Tier } from '../store'
+import { selectGpu, useApp, type Tier } from '../store'
+import { MOUNT_ALL_LIMIT, nodeHeight, nodeWidth, useBoard } from './board'
 import { modelCount } from './models'
 
 const SETTLE_MS = 130
 /** Cull margin, as a fraction of viewport size, so panning doesn't pop nodes in late. */
 const CULL_MARGIN = 0.35
+/** Wider than CULL_MARGIN, so a node is mounted before it is given an editor. */
+const MOUNT_MARGIN = 0.6
 
 const selectTransform = (s: ReactFlowState) => s.transform
 
@@ -20,10 +23,8 @@ const selectTransform = (s: ReactFlowState) => s.transform
  */
 export function LodController() {
   const transform = useStore(selectTransform)
-  const nodeLookup = useStore((s: ReactFlowState) => s.nodeLookup)
-  // nodeLookup is mutated in place, so its identity never signals moved or
-  // replaced nodes; the nodes array does.
-  const nodes = useStore((s: ReactFlowState) => s.nodes)
+  const nodes = useBoard((s) => s.nodes)
+  const gpuOn = useApp(selectGpu)
   const width = useStore((s: ReactFlowState) => s.width)
   const height = useStore((s: ReactFlowState) => s.height)
   // Subscribed so toolbar changes re-run tier assignment immediately, instead
@@ -122,9 +123,13 @@ export function LodController() {
       const centreX = width / 2
       const centreY = height / 2
 
-      for (const [id, node] of nodeLookup) {
-        const w = node.measured?.width ?? (node.width as number | undefined) ?? 420
-        const h = node.measured?.height ?? (node.height as number | undefined) ?? 300
+      // Below the preview threshold everything is a block; nothing to work out.
+      const considered = zoom < previewThreshold ? [] : nodes
+      counts.block = nodes.length - considered.length
+      for (const node of considered) {
+        const { id } = node
+        const w = nodeWidth(node)
+        const h = nodeHeight(node)
 
         // Node rect in screen space.
         const left = node.position.x * zoom + tx
@@ -135,8 +140,7 @@ export function LodController() {
         const visible =
           right >= -marginX && left <= width + marginX && bottom >= -marginY && top <= height + marginY
 
-        if (!visible || zoom < previewThreshold) {
-          tierById[id] = 'block'
+        if (!visible) {
           counts.block++
           continue
         }
@@ -190,7 +194,55 @@ export function LodController() {
     })
 
     return () => cancelAnimationFrame(frame.current ?? 0)
-  }, [transform, nodes, nodeLookup, width, height, liveThreshold, previewThreshold, poolMax])
+  }, [transform, nodes, width, height, liveThreshold, previewThreshold, poolMax])
+
+  // --- Which nodes React Flow mounts on a large board -----------------------
+  const cover = useRef<{ nodes: unknown; left: number; top: number; right: number; bottom: number; zoom: number } | null>(null)
+  useEffect(() => {
+    const setMounted = (mounted: ReadonlySet<string> | null) => {
+      const previous = useBoard.getState().mounted
+      const same =
+        previous === mounted ||
+        (previous && mounted && previous.size === mounted.size && [...mounted].every((id) => previous.has(id)))
+      if (!same) useBoard.setState({ mounted, hovered: null })
+    }
+    if (!gpuOn || nodes.length <= MOUNT_ALL_LIMIT) {
+      cover.current = null
+      setMounted(null)
+      return
+    }
+    const [tx, ty, zoom] = transform
+    const view = {
+      left: -tx / zoom,
+      top: -ty / zoom,
+      right: (width - tx) / zoom,
+      bottom: (height - ty) / zoom,
+    }
+    // Keep the current set while the view stays inside the area it was made for.
+    const c = cover.current
+    if (
+      c && c.nodes === nodes && zoom >= c.zoom / 2 && zoom <= c.zoom * 2 &&
+      view.left >= c.left && view.right <= c.right && view.top >= c.top && view.bottom <= c.bottom
+    ) {
+      return
+    }
+    const marginX = (width / zoom) * MOUNT_MARGIN
+    const marginY = (height / zoom) * MOUNT_MARGIN
+    const area = {
+      left: view.left - marginX,
+      top: view.top - marginY,
+      right: view.right + marginX,
+      bottom: view.bottom + marginY,
+    }
+    const inside = nodes.filter(
+      ({ position: p }, i) =>
+        p.x < area.right && p.y < area.bottom &&
+        p.x + nodeWidth(nodes[i]) > area.left && p.y + nodeHeight(nodes[i]) > area.top,
+    )
+    cover.current = { nodes, zoom, ...area }
+    // Too many to mount: only the card under the pointer becomes interactive.
+    setMounted(new Set(inside.length <= MOUNT_ALL_LIMIT ? inside.map((n) => n.id) : []))
+  }, [transform, nodes, width, height, gpuOn])
 
   return null
 }

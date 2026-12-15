@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useStore, type ReactFlowState } from '@xyflow/react'
 import { useApp } from '../store'
+import { nodeHeight, nodeWidth, useBoard } from './board'
 import { editorPool, newOwnerKey } from './editorPool'
 import { getModel } from './models'
 import { HEADER_HEIGHT } from './languages'
@@ -26,7 +27,7 @@ function OverlayEditors() {
   const settledZoom = useApp((s) => s.settledZoom)
   const baseFontSize = useApp((s) => s.baseFontSize)
   const transform = useStore((s: ReactFlowState) => s.transform)
-  const nodeLookup = useStore((s: ReactFlowState) => s.nodeLookup)
+  const nodes = useBoard((s) => s.nodes)
 
   const [tx, ty, zoom] = transform
   const sz = Math.max(settledZoom, 0.05)
@@ -34,12 +35,12 @@ function OverlayEditors() {
   return (
     <div className="overlay-layer">
       {liveIds.map((id) => {
-        const node = nodeLookup.get(id)
+        const node = nodes.find((n) => n.id === id)
         if (!node) return null
-        const data = node.data as FileNodeData
+        const data = node.data
 
-        const width = node.width ?? node.measured?.width ?? data.width
-        const height = (node.height ?? node.measured?.height ?? data.height) - HEADER_HEIGHT
+        const width = nodeWidth(node)
+        const height = nodeHeight(node) - HEADER_HEIGHT
 
         return (
           <OverlayEditor

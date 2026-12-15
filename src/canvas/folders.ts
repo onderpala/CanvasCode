@@ -93,11 +93,11 @@ interface Block {
   place: (x: number, y: number) => void
 }
 
+/** Files keep the order they are given in within their folder. */
 export function layoutByFolder(items: FolderItem[]): Map<string, { x: number; y: number }> {
   const positions = new Map<string, { x: number; y: number }>()
 
   const fileGrid = (files: FolderItem[]): Block => {
-    const sorted = [...files].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))
     const cellW = Math.max(...files.map((f) => f.width))
     const cellH = Math.max(...files.map((f) => f.height))
     const columns = Math.min(
@@ -109,7 +109,7 @@ export function layoutByFolder(items: FolderItem[]): Map<string, { x: number; y:
       width: columns * (cellW + FILE_GAP) - FILE_GAP,
       height: rows * (cellH + FILE_GAP) - FILE_GAP,
       place: (x, y) =>
-        sorted.forEach((file, i) =>
+        files.forEach((file, i) =>
           positions.set(file.id, {
             x: x + (i % columns) * (cellW + FILE_GAP),
             y: y + Math.floor(i / columns) * (cellH + FILE_GAP),
@@ -231,4 +231,44 @@ export function computeFolderRegions(items: Array<FolderItem & Rect>): FolderReg
 
   if (items.length > 0) visit(buildTree(items), 0, null)
   return regions
+}
+
+/**
+ * A free spot for a file that appears while the board is in use: the first gap
+ * in its folder's grid, or a new row below it. Nothing else moves.
+ */
+export function findFreeSpot(
+  folder: string,
+  size: { width: number; height: number },
+  items: Array<FolderItem & Rect>,
+): { x: number; y: number } {
+  if (items.length === 0) return { x: 0, y: 0 }
+  const inside = (parent: string) => (item: FolderItem) =>
+    item.folder === parent || item.folder.startsWith(`${parent}/`)
+
+  // Next to files of the same folder, or of the nearest parent that has any.
+  let near = items.filter((item) => item.folder === folder)
+  for (let parent = folder; near.length === 0 && parent; ) {
+    near = items.filter(inside(parent))
+    parent = parent.slice(0, Math.max(0, parent.lastIndexOf('/')))
+  }
+  if (near.length === 0) near = items
+  const left = Math.min(...near.map((r) => r.x))
+  const top = Math.min(...near.map((r) => r.y))
+  const right = Math.max(...near.map((r) => r.x + r.width), left + size.width)
+  const stepX = size.width + FILE_GAP
+  const stepY = size.height + FILE_GAP
+  const taken = (x: number, y: number) =>
+    items.some(
+      (r) =>
+        x < r.x + r.width + FILE_GAP / 2 &&
+        r.x < x + size.width + FILE_GAP / 2 &&
+        y < r.y + r.height + FILE_GAP / 2 &&
+        r.y < y + size.height + FILE_GAP / 2,
+    )
+  for (let y = top; ; y += stepY) {
+    for (let x = left; x + size.width <= right + 1; x += stepX) {
+      if (!taken(x, y)) return { x, y }
+    }
+  }
 }

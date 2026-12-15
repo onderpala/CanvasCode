@@ -2,6 +2,8 @@ import { useEffect } from 'react'
 
 const SHORTCUTS: Array<[string, string]> = [
   ['Ctrl/Cmd + O', 'Open folder'],
+  ['Ctrl/Cmd + S', 'Save the file being edited or selected'],
+  ['Ctrl/Cmd + Shift + S', 'Save all files'],
   ['Ctrl/Cmd + Shift + R', 'Reset board'],
   ['Ctrl/Cmd + B', 'Toggle Explorer'],
   ['Ctrl/Cmd + J', 'Toggle AI Chat'],

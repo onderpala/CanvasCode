@@ -12,9 +12,11 @@ interface ToolbarProps {
   onSelfTest: () => void
   loading: boolean
   fileCount: number
+  /** Files found in the opened folder, when that is more than the board shows. */
+  totalFiles: number
 }
 
-export function Toolbar({ onOpenFolder, onReset, onSelfTest, loading, fileCount }: ToolbarProps) {
+export function Toolbar({ onOpenFolder, onReset, onSelfTest, loading, fileCount, totalFiles }: ToolbarProps) {
   const mode = useApp((s) => s.mode)
   const setMode = useApp((s) => s.setMode)
   const poolMax = useApp((s) => s.poolMax)
@@ -83,7 +85,11 @@ export function Toolbar({ onOpenFolder, onReset, onSelfTest, loading, fileCount 
 
       <div className="toolbar__spacer" />
 
-      <span className="toolbar__count">{fileCount} nodes</span>
+      <span className="toolbar__count">
+        {totalFiles > fileCount
+          ? `${fileCount.toLocaleString('en')} of ${totalFiles.toLocaleString('en')} files`
+          : `${fileCount.toLocaleString('en')} files`}
+      </span>
       <button
         className="toolbar__button"
         onClick={onSelfTest}

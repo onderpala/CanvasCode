@@ -1,16 +1,20 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-
-export interface LoadedFile {
-  path: string
-  folder: string
-  name: string
-  language: string
-  content: string
-}
+import type { WorkspaceChanges } from './workspace'
 
 contextBridge.exposeInMainWorld('canvas', {
   platform: process.platform,
-  openFolder: (): Promise<LoadedFile[]> => ipcRenderer.invoke('canvas:openFolder'),
+  openFolder: () => ipcRenderer.invoke('workspace:open'),
+  closeFolder: () => ipcRenderer.invoke('workspace:close'),
+  saveFile: (file: { path: string; content: string; mtimeMs: number }) =>
+    ipcRenderer.invoke('workspace:save', file),
+  reportUnsaved: (count: number): void => ipcRenderer.send('workspace:unsaved', count),
+  onWorkspaceChanges: (callback: (changes: WorkspaceChanges) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, changes: WorkspaceChanges) => callback(changes)
+    ipcRenderer.on('workspace:changes', listener)
+    return () => {
+      ipcRenderer.removeListener('workspace:changes', listener)
+    }
+  },
   windowControl: (action: 'minimize' | 'toggle-maximize' | 'close'): void =>
     ipcRenderer.send('window:control', action),
   onMaximizedChange: (callback: (maximized: boolean) => void): (() => void) => {

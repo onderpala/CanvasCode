@@ -56,6 +56,7 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
   // Unique per mounted component, not per node id — see newOwnerKey.
   const [owner] = useState(() => newOwnerKey('node', id))
   const accentsOn = useApp((s) => !!s.plugins['language-accents'])
+  const unsaved = useApp((s) => data.path in s.unsaved)
   const lineMetrics = useApp((s) => !!s.plugins['line-metrics'])
 
   // NodeResizer updates node.width/height live during a drag; committed sizes
@@ -142,7 +143,7 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
         <>
       <div className="file-node__header" style={{ height: HEADER_HEIGHT }}>
         <span className="file-node__dot" style={{ background: accent }} />
-        <span className="file-node__name">{data.name}</span>
+        <span className="file-node__name">{unsaved ? `● ${data.name}` : data.name}</span>
         {lineMetrics && (
           <span className="file-node__metrics" title="Lines · characters">
             {lineCount} ln · {formatCount(data.content.length)} ch

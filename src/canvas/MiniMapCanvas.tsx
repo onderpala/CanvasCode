@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useReactFlow, useStoreApi } from '@xyflow/react'
 import { useApp } from '../store'
+import { nodeHeight, nodeWidth, useBoard } from './board'
 import { languageColor } from './languages'
 
 const W = 200
@@ -37,10 +38,16 @@ export function MiniMapCanvas() {
     if (!ctx) return
     let raf = 0
 
-    const draw = () => {
-      raf = 0
-      const s = storeApi.getState()
-      const nodes = Array.from(s.nodeLookup.values())
+    // The tiles only change with the board; panning just moves the view outline.
+    const tiles = document.createElement('canvas')
+    tiles.width = W
+    tiles.height = H
+    const tileCtx = tiles.getContext('2d')!
+    let tilesDirty = true
+
+    const drawTiles = () => {
+      const ctx = tileCtx
+      const { nodes } = useBoard.getState()
       if (nodes.length === 0) return
 
       let minX = Infinity
@@ -48,8 +55,8 @@ export function MiniMapCanvas() {
       let maxX = -Infinity
       let maxY = -Infinity
       for (const n of nodes) {
-        const w = n.measured?.width ?? (n.width as number | undefined) ?? 440
-        const h = n.measured?.height ?? (n.height as number | undefined) ?? 320
+        const w = nodeWidth(n)
+        const h = nodeHeight(n)
         minX = Math.min(minX, n.position.x)
         minY = Math.min(minY, n.position.y)
         maxX = Math.max(maxX, n.position.x + w)
@@ -77,9 +84,9 @@ export function MiniMapCanvas() {
 
       ctx.globalAlpha = 0.55
       for (const n of nodes) {
-        const w = n.measured?.width ?? (n.width as number | undefined) ?? 440
-        const h = n.measured?.height ?? (n.height as number | undefined) ?? 320
-        const language = (n.data as { language?: string } | undefined)?.language ?? ''
+        const w = nodeWidth(n)
+        const h = nodeHeight(n)
+        const { language } = n.data
         ctx.fillStyle = accentsOn ? languageColor(language) : light ? '#c8bfab' : '#2a3242'
         ctx.fillRect(
           toX(n.position.x),
@@ -89,7 +96,22 @@ export function MiniMapCanvas() {
         )
       }
       ctx.globalAlpha = 1
+    }
 
+    const draw = () => {
+      raf = 0
+      if (tilesDirty) {
+        tilesDirty = false
+        drawTiles()
+      }
+      const mapping = mappingRef.current
+      if (!mapping) return
+      const { ox, oy, scale, offX, offY } = mapping
+      const toX = (x: number) => offX + (x - ox) * scale
+      const toY = (y: number) => offY + (y - oy) * scale
+      const light = useApp.getState().theme === 'light'
+      const s = storeApi.getState()
+      ctx.drawImage(tiles, 0, 0)
       const [tx, ty, zoom] = s.transform
       const viewX = toX(-tx / zoom)
       const viewY = toY(-ty / zoom)
@@ -107,23 +129,30 @@ export function MiniMapCanvas() {
       if (
         s.transform !== prev.transform ||
         s.width !== prev.width ||
-        s.height !== prev.height ||
-        s.nodes !== prev.nodes
+        s.height !== prev.height
       ) {
         scheduleDraw()
       }
+    })
+    const redrawTiles = () => {
+      tilesDirty = true
+      scheduleDraw()
+    }
+    const unsubBoard = useBoard.subscribe((s, prev) => {
+      if (s.nodes !== prev.nodes) redrawTiles()
     })
     const unsubApp = useApp.subscribe((s, prev) => {
       if (
         s.plugins['language-accents'] !== prev.plugins['language-accents'] ||
         s.theme !== prev.theme
       ) {
-        scheduleDraw()
+        redrawTiles()
       }
     })
     scheduleDraw()
     return () => {
       unsubFlow()
+      unsubBoard()
       unsubApp()
       if (raf) cancelAnimationFrame(raf)
     }

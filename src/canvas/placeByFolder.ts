@@ -16,5 +16,8 @@ export function placeByFolder(files: Array<{ id: string; data: FileNodeData }>):
     type: 'file' as const,
     position: positions.get(id) ?? { x: 0, y: 0 },
     data,
+    // Known up front, so a card mounted later is usable before it is measured.
+    initialWidth: data.width,
+    initialHeight: data.height,
   }))
 }

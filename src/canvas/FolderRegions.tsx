@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, type CSSProperties, type PointerEvent } from 'react'
+import { memo, useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { useStoreApi, ViewportPortal } from '@xyflow/react'
 import { FOLDER_HUES, type FolderRegion } from './folders'
 
@@ -7,9 +7,13 @@ const DRAG_THRESHOLD = 4
 /** Folder names are re-laid out only after this much zoom, then once at rest. */
 const LABEL_STEP = 1.12
 const LABEL_SETTLE_MS = 100
+/** Narrower than this on screen, a folder's name is unreadable and is left out. */
+const MIN_LABEL_WIDTH = 48
 
 interface FolderRegionsProps {
   regions: FolderRegion[]
+  /** Outlines are drawn elsewhere (GPU canvas); only names are needed here. */
+  labelsOnly: boolean
   onFocus: (region: FolderRegion) => void
   onMove: (fileIds: string[], dx: number, dy: number) => void
 }
@@ -24,11 +28,13 @@ interface FolderRegionsProps {
  */
 export const FolderRegions = memo(function FolderRegions({
   regions,
+  labelsOnly,
   onFocus,
   onMove,
 }: FolderRegionsProps) {
   const storeApi = useStoreApi()
   const zoomRef = useRef(0)
+  const [labelZoom, setLabelZoom] = useState(1)
   const layerRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -39,7 +45,9 @@ export const FolderRegions = memo(function FolderRegions({
       if (zoom === zoomRef.current || !layerRef.current) return
       zoomRef.current = zoom
       layerRef.current.style.setProperty('--inv-zoom', String(1 / zoom))
+      setLabelZoom(zoom)
     }
+    setLabelZoom(storeApi.getState().transform[2])
     apply()
     const unsubscribe = storeApi.subscribe((s, prev) => {
       const zoom = s.transform[2]
@@ -58,6 +66,10 @@ export const FolderRegions = memo(function FolderRegions({
     }
   }, [storeApi])
 
+  const shown = labelsOnly
+    ? regions.filter((r) => r.width * labelZoom >= MIN_LABEL_WIDTH)
+    : regions
+
   return (
     <ViewportPortal>
       <div
@@ -70,7 +82,7 @@ export const FolderRegions = memo(function FolderRegions({
           }
         }}
       >
-        {regions.map((region) => (
+        {shown.map((region) => (
           <Region key={region.path} region={region} onFocus={onFocus} onMove={onMove} />
         ))}
       </div>

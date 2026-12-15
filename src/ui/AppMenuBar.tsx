@@ -30,6 +30,7 @@ export function AppMenuBar({ onAction }: { onAction: (action: AppAction) => void
   const sidePanelTab = useApp((s) => s.sidePanelTab)
   const plugins = useApp((s) => s.plugins)
   const theme = useApp((s) => s.theme)
+  const unsavedCount = useApp((s) => Object.keys(s.unsaved).length)
 
   useEffect(() => {
     if (!openMenu) return
@@ -54,6 +55,9 @@ export function AppMenuBar({ onAction }: { onAction: (action: AppAction) => void
       items: [
         { label: 'Open Folder…', shortcut: 'Ctrl+O', action: 'open-folder' },
         { label: 'Reset Board', shortcut: 'Ctrl+Shift+R', action: 'reset' },
+        { separator: true },
+        { label: 'Save', shortcut: 'Ctrl+S', action: 'save', disabled: unsavedCount === 0 },
+        { label: 'Save All', shortcut: 'Ctrl+Shift+S', action: 'save-all', disabled: unsavedCount === 0 },
         { separator: true },
         { label: 'Quit', action: 'quit' },
       ],
@@ -97,6 +101,7 @@ export function AppMenuBar({ onAction }: { onAction: (action: AppAction) => void
         { label: 'Counter-scale', shortcut: '2', action: 'mode-counter', checked: mode === 'counter' },
         { label: 'Overlay', shortcut: '3', action: 'mode-overlay', checked: mode === 'overlay' },
         { separator: true },
+        { label: 'Tidy Up Board', action: 'tidy' },
         { label: 'Run Click Test', action: 'self-test' },
       ],
     },

@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent,
+} from 'react'
 import {
   ReactFlow,
   ControlButton,
@@ -25,31 +33,40 @@ import type { AppAction } from './ui/actions'
 import { generateNodes } from './sample/generate'
 import { selectGpu, useApp } from './store'
 import { editorPool } from './canvas/editorPool'
-import { disposeUnreferenced, resetModels } from './canvas/models'
+import { disposeUnreferenced, isModified, pathOfModel, resetModels } from './canvas/models'
+import {
+  acceptFromDisk,
+  describeFolder,
+  isOnDisk,
+  saveAll,
+  saveFile,
+  trackFolder,
+  type LoadedFile,
+  type OpenedFolder,
+  type SaveResult,
+  type WorkspaceChanges,
+} from './workspace'
 import { clearPreviewSnapshots } from './canvas/colorize'
 import { runHitTest } from './canvas/hitTest'
 import { NodeActionsContext } from './canvas/nodeActions'
 import { applyMonacoTheme } from './monaco/theme'
 import { MiniMapCanvas } from './canvas/MiniMapCanvas'
 import { FolderRegions } from './canvas/FolderRegions'
-import { computeFolderRegions, type FolderRegion } from './canvas/folders'
+import { computeFolderRegions, findFreeSpot, type FolderItem, type FolderRegion, type Rect } from './canvas/folders'
+import { nodeAt, nodeHeight, nodeWidth, useBoard } from './canvas/board'
 import { placeByFolder } from './canvas/placeByFolder'
 import { SceneLayer } from './canvas/SceneLayer'
 import { GridBackground } from './canvas/GridBackground'
 import { scheduleCanvasWork } from './canvas/workQueue'
 import { respondToChat, type AssistantContext } from './chat/assistant'
 
-interface LoadedFile {
-  path: string
-  folder: string
-  name: string
-  language: string
-  content: string
-}
-
 interface CanvasBridge {
   platform?: string
-  openFolder: () => Promise<LoadedFile[]>
+  openFolder: () => Promise<OpenedFolder | null>
+  closeFolder: () => Promise<boolean>
+  saveFile: (file: { path: string; content: string; mtimeMs: number }) => Promise<SaveResult>
+  reportUnsaved: (count: number) => void
+  onWorkspaceChanges: (callback: (changes: WorkspaceChanges) => void) => () => void
   windowControl?: (action: 'minimize' | 'toggle-maximize' | 'close') => void
   onMaximizedChange?: (callback: (maximized: boolean) => void) => () => void
   onMenuAction?: (callback: (action: string) => void) => () => void
@@ -80,17 +97,49 @@ function newId(): string {
     : `${Date.now()}-${Math.random().toString(16).slice(2)}`
 }
 
-function regionsOf(nodes: FileNodeType[]): FolderRegion[] {
-  return computeFolderRegions(
-    nodes.map((n) => ({
-      id: n.id,
-      folder: n.data.folder,
-      x: n.position.x,
-      y: n.position.y,
-      width: n.width ?? n.data.width,
-      height: n.height ?? n.data.height,
-    })),
-  )
+const toItem = (n: FileNodeType): FolderItem & Rect => ({
+  id: n.id,
+  folder: n.data.folder,
+  x: n.position.x,
+  y: n.position.y,
+  width: nodeWidth(n),
+  height: nodeHeight(n),
+})
+
+const regionsOf = (nodes: FileNodeType[]) => computeFolderRegions(nodes.map(toItem))
+
+const byPath = (a: { path: string }, b: { path: string }) =>
+  a.path.localeCompare(b.path, undefined, { numeric: true })
+
+let fileSeq = 0
+
+/** Canvas node for a file on disk, not yet placed. */
+function fileItem({ mtimeMs: _, ...file }: LoadedFile): { id: string; data: FileNodeType['data'] } {
+  return { id: `file-${fileSeq++}`, data: { ...file, width: 440, height: 320 } }
+}
+
+/** The board after files were edited, added or deleted by another program. */
+function applyChanges(
+  nodes: FileNodeType[],
+  changes: WorkspaceChanges,
+  kept: ReadonlySet<string>,
+): FileNodeType[] {
+  const changed = new Map(changes.changed.map((file) => [file.path, file]))
+  const removed = new Set(changes.removed.filter((path) => !changed.has(path) && !kept.has(path)))
+  const next = nodes.flatMap((node) => {
+    if (removed.has(node.data.path)) return []
+    const file = changed.get(node.data.path)
+    changed.delete(node.data.path)
+    if (!file || file.content === node.data.content) return [node]
+    return [{ ...node, data: { ...node.data, content: file.content } }]
+  })
+  // Whatever is left is new.
+  for (const file of [...changed.values()].sort(byPath)) {
+    const item = fileItem(file)
+    const [node] = placeByFolder([item])
+    next.push({ ...node, position: findFreeSpot(file.folder, item.data, next.map(toItem)) })
+  }
+  return next
 }
 
 /**
@@ -132,6 +181,8 @@ export default function App() {
   const sidePanelTab = useApp((s) => s.sidePanelTab)
   const plugins = useApp((s) => s.plugins)
   const theme = useApp((s) => s.theme)
+  const notice = useApp((s) => s.notice)
+  const [totalFiles, setTotalFiles] = useState(0)
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -152,6 +203,28 @@ export default function App() {
       cancelled = true
     }
   }, [poolMax])
+
+  // Before paint, so the GPU canvas draws moved cards in the same frame.
+  useLayoutEffect(() => useBoard.setState({ nodes }), [nodes])
+
+  const mounted = useBoard((s) => s.mounted)
+  const hovered = useBoard((s) => s.hovered)
+  const flowNodes = useMemo(
+    () => (mounted ? nodes.filter((n) => mounted.has(n.id) || n.id === hovered || n.selected) : nodes),
+    [nodes, mounted, hovered],
+  )
+
+  /** On a large board seen from afar, make the card under the pointer interactive. */
+  const onCanvasPointerMove = useCallback((e: PointerEvent<HTMLElement>) => {
+    const board = useBoard.getState()
+    if (board.mounted?.size !== 0 || e.buttons !== 0 || !flowRef.current) return
+    const { x, y } = flowRef.current.screenToFlowPosition(
+      { x: e.clientX, y: e.clientY },
+      { snapToGrid: false },
+    )
+    const hit = nodeAt(board.nodes, x, y)?.id ?? null
+    if (hit !== board.hovered) useBoard.setState({ hovered: hit })
+  }, [])
 
   // Free models belonging to nodes that are no longer on the board.
   useEffect(() => {
@@ -196,34 +269,95 @@ export default function App() {
       return
     }
     setLoading(true)
+    const { notify } = useApp.getState()
     try {
-      const files = await window.canvas.openFolder()
-      if (files.length === 0) return
+      const opened = await window.canvas.openFolder()
+      if (!opened) return
+      if (opened.files.length === 0) {
+        notify(`No supported source files in ${opened.name}.`)
+        return
+      }
       // Dispose old buffers before mounting the new board: a folder re-opened
       // after edits on disk should show disk content, not the cached model.
       resetModels()
       clearPreviewSnapshots()
-      const board = placeByFolder(
-        files
-          .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }))
-          .map((file, i) => ({ id: `file-${i}`, data: { ...file, width: 440, height: 320 } })),
-      )
+      trackFolder(opened.files)
+      const board = placeByFolder(opened.files.sort(byPath).map(fileItem))
       setNodes(board)
       setEdges([])
+      setTotalFiles(opened.total)
+      notify(describeFolder(opened))
       fitBoard(board)
+    } catch (error) {
+      notify(`Could not open the folder: ${error instanceof Error ? error.message : error}`)
     } finally {
       setLoading(false)
     }
   }, [setNodes, setEdges, fitBoard])
 
-  const reset = useCallback(() => {
+  const reset = useCallback(async () => {
+    if (window.canvas && !(await window.canvas.closeFolder())) return
     resetModels()
     clearPreviewSnapshots()
+    trackFolder([])
     const board = generateNodes()
     setNodes(board)
     setEdges([])
+    setTotalFiles(0)
+    useApp.getState().notify(null)
     fitBoard(board)
   }, [setNodes, setEdges, fitBoard])
+
+  // Files edited, added or deleted by another program while the folder is open.
+  useEffect(
+    () =>
+      window.canvas?.onWorkspaceChanges((changes) => {
+        const { notify } = useApp.getState()
+        const kept = changes.changed.filter((file) => !acceptFromDisk(file)).map((f) => f.path)
+        const lost = changes.removed.filter(isModified)
+        if (kept.length + lost.length > 0) {
+          const names = [...kept, ...lost].map((path) => path.split(/[\\/]/).pop()).join(', ')
+          notify(`${names} changed on disk. Your unsaved edits are kept; saving will ask before overwriting.`)
+        }
+        setNodes((nds) => applyChanges(nds, changes, new Set(lost)))
+        const before = new Set(nodesRef.current.map((n) => n.data.path))
+        const added = changes.changed.filter((f) => !before.has(f.path)).length
+        setTotalFiles((total) => total + added - (changes.removed.length - lost.length))
+      }),
+    [setNodes],
+  )
+
+  // The main process asks before closing a window with unsaved files.
+  useEffect(
+    () =>
+      useApp.subscribe((s, prev) => {
+        if (s.unsaved !== prev.unsaved) window.canvas?.reportUnsaved(Object.keys(s.unsaved).length)
+      }),
+    [],
+  )
+
+  const saveCurrent = useCallback(async () => {
+    const model = editorPool.focusedModel()
+    const selection = nodesRef.current.filter((n) => n.selected)
+    const path = model ? pathOfModel(model) : selection.length === 1 ? selection[0].data.path : null
+    if (!path) return
+    if (isOnDisk(path)) await saveFile(path)
+    else useApp.getState().notify('The sample board is not saved anywhere. Open a folder to edit real files.')
+  }, [])
+
+  /** Put every file back in its folder's grid, without changing sizes. */
+  const tidy = useCallback(() => {
+    const placed = new Map(
+      placeByFolder(
+        [...nodesRef.current]
+          .sort((a, b) => byPath(a.data, b.data))
+          .map((n) => ({ id: n.id, data: { ...n.data, width: nodeWidth(n), height: nodeHeight(n) } })),
+      ).map((n) => [n.id, n.position]),
+    )
+    const board = nodesRef.current.map((n) => ({ ...n, position: placed.get(n.id) ?? n.position }))
+    setNodes(board)
+    fitBoard(board)
+  }, [setNodes, fitBoard])
 
   const selfTest = useCallback(() => {
     const { mode, zoom, settledZoom, setSelfTest } = useApp.getState()
@@ -307,7 +441,21 @@ export default function App() {
           void openFolder()
           break
         case 'reset':
-          reset()
+          void reset()
+          break
+        case 'save':
+          void saveCurrent()
+          break
+        case 'save-all':
+          void saveAll()
+          break
+        case 'save-all-and-close':
+          void saveAll().then((saved) => {
+            if (saved) window.canvas?.windowControl?.('close')
+          })
+          break
+        case 'tidy':
+          tidy()
           break
         case 'quit':
           window.close()
@@ -362,7 +510,7 @@ export default function App() {
           break
       }
     },
-    [openFolder, reset, selfTest, fitBoard],
+    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy],
   )
 
   // Actions triggered by the native Electron menu.
@@ -493,11 +641,12 @@ export default function App() {
             onSelfTest={selfTest}
             loading={loading}
             fileCount={nodes.length}
+            totalFiles={totalFiles}
           />
-          <div className={`canvas-wrap${gpuOn ? ' gpu-canvas' : ''}`}>
+          <div className={`canvas-wrap${gpuOn ? ' gpu-canvas' : ''}`} onPointerMove={onCanvasPointerMove}>
             <NodeActionsContext.Provider value={nodeActions}>
             <ReactFlow
-              nodes={nodes}
+              nodes={flowNodes}
               edges={edges}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
@@ -507,7 +656,10 @@ export default function App() {
                 fitBoard(nodesRef.current, 0)
               }}
               nodeTypes={nodeTypes}
-              minZoom={0.05}
+              minZoom={0.01}
+              // Cards mirror files on disk; a stray Backspace must not drop one
+              // together with its unsaved edits.
+              deleteKeyCode={null}
               maxZoom={4}
               proOptions={{ hideAttribution: false }}
               // On the GPU canvas a node is just a hit target, cheap to mount, and
@@ -518,7 +670,7 @@ export default function App() {
               {plugins['gpu-canvas'] && <SceneLayer regions={regionsOn ? regions : NO_REGIONS} />}
               {gridOn && !gpuOn && <GridBackground />}
               {regionsOn && (
-                <FolderRegions regions={regions} onFocus={focusRegion} onMove={moveNodes} />
+                <FolderRegions regions={regions} labelsOnly={gpuOn} onFocus={focusRegion} onMove={moveNodes} />
               )}
               <Controls showInteractive={false} showFitView={false}>
                 <ControlButton
@@ -538,6 +690,14 @@ export default function App() {
             </ReactFlow>
             </NodeActionsContext.Provider>
             <Stats />
+            {notice && (
+              <div className="notice" role="status">
+                <span>{notice}</span>
+                <button type="button" aria-label="Dismiss" onClick={() => useApp.getState().notify(null)}>
+                  ×
+                </button>
+              </div>
+            )}
           </div>
         </main>
 

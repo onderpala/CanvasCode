@@ -9,12 +9,14 @@ import { FOLDER_HUES, type FolderRegion } from './folders'
 import {
   CARD_TEX_H,
   CARD_TEX_W,
+  LARGE_LAYERS,
   SceneRenderer,
   type Rgb,
   type SceneCard,
   type SceneColors,
 } from './sceneRenderer'
-import { NEUTRAL_ACCENT, type FileNodeData } from './FileNode'
+import { nodeHeight, nodeWidth, useBoard } from './board'
+import { NEUTRAL_ACCENT, type FileNodeData, type FileNodeType } from './FileNode'
 import { useApp } from '../store'
 
 interface SceneLayerProps {
@@ -22,18 +24,34 @@ interface SceneLayerProps {
 }
 
 interface CardSlot {
-  layer: number
-  /** What the uploaded (or in-progress) bitmap was made from. */
-  data: FileNodeData | null
-  painted: boolean
+  small: number
+  /** Borrowed while the card is near enough to read, else -1. */
+  large: number
+  /** Position in the scene currently on the GPU. */
+  index: number
+  data: FileNodeData
+  smallReady: boolean
+  largeReady: boolean
+  /** The bitmap is missing or out of date. */
   stale: boolean
 }
 
+/** Cards narrower than this on screen are served by the small texture. */
+const LARGE_MIN_ZOOM = 0.2
+/** How often the set of nearby cards is re-evaluated while the view moves. */
+const LARGE_UPDATE_MS = 60
 const EDIT_REPAINT_MS = 120
 
+const parsed = new Map<string, Rgb>()
+
 function hexToRgb(hex: string): Rgb {
-  const n = parseInt(hex.slice(1), 16)
-  return [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]
+  let rgb = parsed.get(hex)
+  if (!rgb) {
+    const n = parseInt(hex.slice(1), 16)
+    rgb = [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]
+    parsed.set(hex, rgb)
+  }
+  return rgb
 }
 
 function readColors(): SceneColors {
@@ -49,7 +67,7 @@ function readColors(): SceneColors {
 }
 
 /**
- * Feeds the WebGL scene from the React Flow store, outside React.
+ * Feeds the WebGL scene from the board store, outside React.
  *
  * File nodes stay in the DOM as invisible hit targets, so dragging, selecting
  * and connecting keep working unchanged; this canvas only supplies the pixels.
@@ -79,7 +97,9 @@ export function SceneLayer({ regions }: SceneLayerProps) {
     let painting = false
     let size = { width: canvas.clientWidth, height: canvas.clientHeight }
     const slots = new Map<string, CardSlot>()
-    const freeLayers: number[] = []
+    const freeSmall: number[] = []
+    const freeLarge = Array.from({ length: LARGE_LAYERS }, (_, i) => i)
+    let largeTimer: number | undefined
     const editTimers = new Map<string, number>()
 
     // A microtask, not requestAnimationFrame: React commits the matching DOM
@@ -96,39 +116,89 @@ export function SceneLayer({ regions }: SceneLayerProps) {
     }
     invalidateRef.current = invalidateScene
 
-    const syncSlots = () => {
-      const { nodeLookup } = storeApi.getState()
+    const dropLarge = (slot: CardSlot) => {
+      if (slot.large >= 0) freeLarge.push(slot.large)
+      slot.large = -1
+      slot.largeReady = false
+    }
+
+    const syncSlots = (nodes: FileNodeType[]) => {
+      const present = new Set(nodes.map((n) => n.id))
       for (const [id, slot] of slots) {
-        if (nodeLookup.has(id)) continue
-        if (slot.layer >= 0) freeLayers.push(slot.layer)
+        if (present.has(id)) continue
+        if (slot.small >= 0) freeSmall.push(slot.small)
+        dropLarge(slot)
         slots.delete(id)
       }
-      if (renderer!.ensureLayers(Math.min(nodeLookup.size, renderer!.maxLayers))) {
+      if (renderer!.ensureCards(nodes.length)) {
         for (const slot of slots.values()) {
-          slot.painted = false
+          slot.smallReady = false
           slot.stale = true
         }
       }
-      let next = slots.size + freeLayers.length
-      for (const [id, node] of nodeLookup) {
-        const data = node.data as FileNodeData
-        let slot = slots.get(id)
+      let next = slots.size + freeSmall.length
+      for (const { id, data } of nodes) {
+        const slot = slots.get(id)
         if (!slot) {
-          const layer = freeLayers.pop() ?? (next < renderer!.maxLayers ? next++ : -1)
-          slot = { layer, data: null, painted: false, stale: true }
-          slots.set(id, slot)
-        }
-        if (slot.data !== data) {
+          const small = freeSmall.pop() ?? (next < renderer!.maxCards ? next++ : -1)
+          slots.set(id, {
+            small, large: -1, index: -1, data, smallReady: false, largeReady: false, stale: true,
+          })
+        } else if (slot.data !== data) {
           // A different file in a reused id must not show the old file's text.
-          if (slot.data && slot.data.content !== data.content) slot.painted = false
+          if (slot.data.path !== data.path) slot.smallReady = slot.largeReady = false
           slot.data = data
+          slot.stale = true
+        }
+      }
+    }
+
+    /** Distance from the middle of the view, in screen px; null when out of view. */
+    const distanceInView = (node: FileNodeType): number | null => {
+      const [tx, ty, zoom] = storeApi.getState().transform
+      const x = (node.position.x + nodeWidth(node) / 2) * zoom + tx - size.width / 2
+      const y = (node.position.y + nodeHeight(node) / 2) * zoom + ty - size.height / 2
+      const reachX = size.width * 0.7 + (nodeWidth(node) * zoom) / 2
+      const reachY = size.height * 0.7 + (nodeHeight(node) * zoom) / 2
+      return Math.abs(x) > reachX || Math.abs(y) > reachY ? null : Math.hypot(x, y)
+    }
+
+    /** Hand the large layers to the cards nearest the middle of the view. */
+    const assignLarge = () => {
+      largeTimer = undefined
+      if (disposed || !renderer) return
+      if (storeApi.getState().transform[2] >= LARGE_MIN_ZOOM) {
+        const wanted = useBoard
+          .getState()
+          .nodes.flatMap((node) => {
+            const distance = distanceInView(node)
+            const slot = slots.get(node.id)
+            return distance !== null && slot && slot.small >= 0 ? [{ slot, distance }] : []
+          })
+          .sort((a, b) => a.distance - b.distance)
+          .slice(0, LARGE_LAYERS)
+        const keep = new Set(wanted.map((w) => w.slot))
+        const spare = [...slots.values()].filter((slot) => slot.large >= 0 && !keep.has(slot))
+        for (const { slot } of wanted) {
+          if (slot.large >= 0) continue
+          if (freeLarge.length === 0) {
+            const victim = spare.pop()
+            if (!victim) break
+            dropLarge(victim)
+            if (victim.index >= 0) renderer.setCardLayers(victim.index, victim.smallReady ? victim.small : -1, -1)
+          }
+          slot.large = freeLarge.pop()!
           slot.stale = true
         }
       }
       schedulePaint()
     }
 
-    /** Paint one stale card per idle slice, the ones on screen first. */
+    const scheduleLarge = () => {
+      largeTimer ??= window.setTimeout(assignLarge, LARGE_UPDATE_MS)
+    }
+
+    /** Paint one stale card per idle slice, the ones nearest the view first. */
     const schedulePaint = () => {
       if (work || painting || disposed) return
       work = scheduleCanvasWork(() => {
@@ -139,20 +209,18 @@ export function SceneLayer({ regions }: SceneLayerProps) {
     }
 
     const nextStale = (): string | null => {
-      const { nodeLookup, transform, width, height } = storeApi.getState()
-      const [tx, ty, zoom] = transform
+      const [tx, ty, zoom] = storeApi.getState().transform
       let best: string | null = null
       let bestDistance = Infinity
-      for (const [id, slot] of slots) {
-        if (!slot.stale || slot.layer < 0) continue
-        const node = nodeLookup.get(id)
-        if (!node) continue
+      for (const node of useBoard.getState().nodes) {
+        const slot = slots.get(node.id)
+        if (!slot?.stale || slot.small < 0) continue
         const distance = Math.hypot(
-          node.position.x * zoom + tx - width / 2,
-          node.position.y * zoom + ty - height / 2,
+          node.position.x * zoom + tx - size.width / 2,
+          node.position.y * zoom + ty - size.height / 2,
         )
         if (distance < bestDistance) {
-          best = id
+          best = node.id
           bestDistance = distance
         }
       }
@@ -161,16 +229,16 @@ export function SceneLayer({ regions }: SceneLayerProps) {
 
     const paint = async (id: string) => {
       const slot = slots.get(id)
-      if (!slot?.data) return
+      if (!slot) return
       painting = true
       slot.stale = false
-      const { data, layer } = slot
+      const { data } = slot
       const target = renderer
       const app = useApp.getState()
       try {
         const source = peekModel(data.path)?.getValue() ?? data.content
         const bitmap = await paintCard({
-          name: data.name,
+          name: data.path in app.unsaved ? `● ${data.name}` : data.name,
           source,
           language: data.language,
           width: data.width,
@@ -181,11 +249,13 @@ export function SceneLayer({ regions }: SceneLayerProps) {
           texHeight: CARD_TEX_H,
         })
         // The board, theme or GL context may have moved on while tokenizing.
-        const current = !disposed && target === renderer && slots.get(id) === slot
+        const current = !disposed && target && target === renderer && slots.get(id) === slot
         if (current && slot.data === data && useApp.getState().theme === app.theme) {
-          target!.uploadCard(layer, bitmap)
-          slot.painted = true
-          invalidateScene()
+          target.uploadCard(slot.small, slot.large, bitmap)
+          slot.smallReady = true
+          slot.largeReady = slot.large >= 0
+          if (slot.index >= 0) target.setCardLayers(slot.index, slot.small, slot.large)
+          invalidate()
         } else {
           slot.stale = true
         }
@@ -202,21 +272,26 @@ export function SceneLayer({ regions }: SceneLayerProps) {
       schedulePaint()
     }
 
-    const buildScene = () => {
-      const { nodeLookup } = storeApi.getState()
-      const { plugins } = useApp.getState()
-      const accents = !!plugins['language-accents']
-      const ordered = [...nodeLookup.values()].sort((a, b) => a.internals.z - b.internals.z)
-      const cards: SceneCard[] = ordered.map((node) => {
-        const data = node.data as FileNodeData
-        const slot = slots.get(node.id)
+    const repaintFiles = (wanted: (path: string) => boolean) => {
+      for (const slot of slots.values()) if (wanted(slot.data.path)) slot.stale = true
+      schedulePaint()
+    }
+
+    const buildScene = (nodes: FileNodeType[]) => {
+      const accents = !!useApp.getState().plugins['language-accents']
+      // Selected cards are drawn last, so they end up on top.
+      const ordered = [...nodes.filter((n) => !n.selected), ...nodes.filter((n) => n.selected)]
+      const cards: SceneCard[] = ordered.map((node, index) => {
+        const slot = slots.get(node.id)!
+        slot.index = index
         return {
           x: node.position.x,
           y: node.position.y,
-          width: node.width ?? node.measured.width ?? data.width,
-          height: node.height ?? node.measured.height ?? data.height,
-          accent: hexToRgb(accents ? languageColor(data.language) : NEUTRAL_ACCENT),
-          layer: slot?.painted ? slot.layer : -1,
+          width: nodeWidth(node),
+          height: nodeHeight(node),
+          accent: hexToRgb(accents ? languageColor(node.data.language) : NEUTRAL_ACCENT),
+          small: slot.smallReady ? slot.small : -1,
+          large: slot.largeReady ? slot.large : -1,
         }
       })
       renderer!.setScene(
@@ -236,8 +311,10 @@ export function SceneLayer({ regions }: SceneLayerProps) {
       const { transform } = storeApi.getState()
       if (sceneDirty) {
         sceneDirty = false
-        syncSlots()
-        buildScene()
+        const { nodes } = useBoard.getState()
+        syncSlots(nodes)
+        buildScene(nodes)
+        scheduleLarge()
       }
       const grid = useApp.getState().plugins['grid-background']
       renderer.draw(transform, size.width, size.height, grid ? gridStep(transform[2]) : 0, colors)
@@ -247,7 +324,8 @@ export function SceneLayer({ regions }: SceneLayerProps) {
       renderer = SceneRenderer.create(canvas)
       useApp.getState().setGpuReady(!!renderer)
       slots.clear()
-      freeLayers.length = 0
+      freeSmall.length = 0
+      freeLarge.splice(0, Infinity, ...Array.from({ length: LARGE_LAYERS }, (_, i) => i))
       invalidateScene()
     }
     const onLost = (event: Event) => {
@@ -259,8 +337,12 @@ export function SceneLayer({ regions }: SceneLayerProps) {
     canvas.addEventListener('webglcontextrestored', start)
 
     const unsubFlow = storeApi.subscribe((s, prev) => {
+      if (s.transform === prev.transform) return
+      invalidate()
+      scheduleLarge()
+    })
+    const unsubBoard = useBoard.subscribe((s, prev) => {
       if (s.nodes !== prev.nodes) invalidateScene()
-      else if (s.transform !== prev.transform) invalidate()
     })
     const unsubApp = useApp.subscribe((s, prev) => {
       if (s.theme !== prev.theme) {
@@ -274,6 +356,9 @@ export function SceneLayer({ regions }: SceneLayerProps) {
         if (s.plugins['line-metrics'] !== prev.plugins['line-metrics']) repaintAll()
         invalidateScene()
       }
+      if (s.unsaved !== prev.unsaved) {
+        repaintFiles((path) => path in s.unsaved !== path in prev.unsaved)
+      }
     })
     // Typing in a live editor: refresh every card showing that file.
     const unsubModels = onModelChange((path) => {
@@ -282,8 +367,7 @@ export function SceneLayer({ regions }: SceneLayerProps) {
         path,
         window.setTimeout(() => {
           editTimers.delete(path)
-          for (const slot of slots.values()) if (slot.data?.path === path) slot.stale = true
-          schedulePaint()
+          repaintFiles((candidate) => candidate === path)
         }, EDIT_REPAINT_MS),
       )
     })
@@ -301,7 +385,9 @@ export function SceneLayer({ regions }: SceneLayerProps) {
       work?.cancel()
       for (const timer of editTimers.values()) window.clearTimeout(timer)
       resize.disconnect()
+      window.clearTimeout(largeTimer)
       unsubFlow()
+      unsubBoard()
       unsubApp()
       unsubModels()
       canvas.removeEventListener('webglcontextlost', onLost)

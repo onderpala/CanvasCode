@@ -83,10 +83,11 @@ viewport centre first**, so the node you're looking at is always the real one.
 **GPU canvas** (`src/canvas/SceneLayer.tsx`, `sceneRenderer.ts`) — everything
 that is not a live editor (grid, folder areas, file cards) is drawn by one WebGL2
 canvas. Borders and corners are computed in the shader; each card's text is one
-layer of a mipmapped texture array, painted once with Monaco's own tokenizer. A
-pan or zoom frame changes three uniforms and issues two draw calls. File nodes
+layer of a mipmapped texture array, painted once with Monaco's own tokenizer.
+Every card has a small texture; the nearest 192 also get a full-size one. A pan or zoom frame changes three uniforms and issues two draw calls. File nodes
 stay in the DOM as invisible hit targets, so dragging, selecting and connecting
-still belong to React Flow, and only nodes in view are mounted.
+still belong to React Flow. Only nodes in view are mounted, and above 300 files
+seen from afar only the card under the pointer is.
 
 Without WebGL2, after a lost context, or with the *GPU Canvas* plugin off, the
 DOM tiers described above take over. Frame times with vsync off (median / p95 ms,
@@ -99,6 +100,7 @@ RTX 3060 Ti, Electron 45, dev build):
 | Pan, live editors | 1.5 / 2.4 | 1.1 / 2.0 | 5.2 / 8.4 | 1.9 / 3.1 |
 | Zoom in and out | 1.6 / 6.6 | 0.9 / 2.4 | 6.6 / 17.2 | 1.3 / 5.1 |
 
+With 2,000 files: pan 1.1 / 4.5, preview 0.7 / 1.1, live 1.5 / 2.2, zoom 1.0 / 6.1.
 A 240 Hz display leaves 4.2 ms per frame. Known trade-off: a live editor is
 always painted above GPU cards, even where a dragged card overlaps it.
 
@@ -133,7 +135,7 @@ Things worth trying:
 4. Set `Live @` to 0.2 in **naive** mode → many blurry editors, the failure mode in one view.
 5. Click into text at zoom 0.5 in **naive** vs **counter-scale** → the whole point of the spike.
 6. Edit the twin node → shared-model buffer sync.
-7. **Open folder…** → load a real codebase instead of the synthetic files (caps at 200 files, skips `node_modules`).
+7. **Open folder…** → load a real codebase instead of the synthetic files.
 8. **Test clicks** in each mode at ~0.5× and ~2× → the measured caret drift in px/columns appears in the stats panel.
 
 ## App shell: menus, panels, plugins, AI chat
@@ -154,6 +156,13 @@ The window is laid out as an application shell around the canvas:
   `zoom in`, `fit view`, `enable/disable <plugin>`, `focus <file>`, `/help`).
   It sits behind a single `respondToChat(text, ctx)` function so a real LLM
   provider can replace it without touching the UI.
+- **Working on real files** — **Open folder…** shows up to 2,000 source files,
+  those nearest the top folder first, and says so when there are more. In a git
+  repository it follows `.gitignore`. Files over 400 KB, links and anything that
+  is not UTF-8 text are left out. `Ctrl/Cmd+S` saves, `Ctrl/Cmd+Shift+S` saves
+  all. Changes made by other programs appear on the board as they happen; a file
+  with unsaved edits keeps them, and saving asks before overwriting. *Canvas →
+  Tidy Up Board* puts everything back in folder order.
 - **Folder regions** — opening a folder lays its files out by directory and
   draws every folder as a nested, tinted area (one hue per branch).
   Click a folder name to zoom to it, drag the name to move everything inside.
@@ -173,7 +182,10 @@ The window is laid out as an application shell around the canvas:
 ## Layout
 
 ```
-electron/main.ts          window, native menu, folder-load IPC, app:// protocol for prod
+electron/main.ts          window, native menu, IPC, app:// protocol for prod
+electron/workspace.ts     opened folder: listing, watching, saving
+src/workspace.ts          page side of the same: saving, taking over disk changes
+src/canvas/board.ts       all nodes on the board, and which ones are mounted
 electron/preload.ts       canvas.openFolder + menu action bridge
 src/monaco/setup.ts       worker wiring, theme, diagnostics off
 src/canvas/editorPool.ts  the N-instance pool
@@ -208,8 +220,7 @@ Deliberate, given the spike's scope:
   than live text. Snapshot cache is capped at 64 entries.
 - Models are disposed on Reset / Open folder and unreferenced ones are pruned as
   the board changes. Folder-loaded models are keyed by absolute path, so two
-  folders with the same relative file names stay separate; edits are still
-  in-memory only and never write back to disk.
+  folders with the same relative file names stay separate.
 - Prod builds are served over a custom `app://` scheme rather than `loadFile`,
   because Chromium refuses to load web workers over `file://` and Monaco needs them.
 

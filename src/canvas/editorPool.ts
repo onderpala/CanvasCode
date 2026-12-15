@@ -71,6 +71,11 @@ class EditorPool {
     return this.slots.filter((s) => s.owner !== null).length
   }
 
+  /** The buffer the user is typing in, if any. */
+  focusedModel(): monaco.editor.ITextModel | null {
+    return this.slots.find((s) => s.editor.hasTextFocus())?.editor.getModel() ?? null
+  }
+
   /** Every editor currently assigned to a node — used by the hit-test check. */
   owned(): Array<{ owner: string; editor: monaco.editor.IStandaloneCodeEditor }> {
     const out: Array<{ owner: string; editor: monaco.editor.IStandaloneCodeEditor }> = []

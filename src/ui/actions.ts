@@ -1,6 +1,10 @@
 export type AppAction =
   | 'open-folder'
   | 'reset'
+  | 'save'
+  | 'save-all'
+  | 'save-all-and-close'
+  | 'tidy'
   | 'quit'
   | 'toggle-explorer'
   | 'toggle-chat'

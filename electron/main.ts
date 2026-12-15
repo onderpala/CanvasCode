@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog, protocol, net, Menu } from 'electron'
 import path from 'node:path'
-import fs from 'node:fs/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { Workspace, type LoadedFile, type OpenedFolder } from './workspace'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DEV_URL = process.env.VITE_DEV_SERVER_URL
@@ -13,79 +13,99 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ])
 
-const EXTENSIONS = new Map<string, string>([
-  ['.ts', 'typescript'],
-  ['.tsx', 'typescript'],
-  ['.js', 'javascript'],
-  ['.jsx', 'javascript'],
-  ['.json', 'json'],
-  ['.css', 'css'],
-  ['.html', 'html'],
-  ['.md', 'markdown'],
-  ['.py', 'python'],
-  ['.rs', 'rust'],
-  ['.go', 'go'],
-])
+let workspace: Workspace | null = null
+/** Files with unsaved edits, as last reported by the page. */
+let unsaved = 0
 
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'dist-electron', 'build', 'out', '.next'])
-const MAX_FILES = 200
-const MAX_BYTES = 400_000
-
-interface LoadedFile {
-  path: string
-  folder: string
-  name: string
-  language: string
-  content: string
+function senderWindow(event: Electron.IpcMainInvokeEvent): BrowserWindow {
+  const win = BrowserWindow.fromWebContents(event.sender)
+  if (!win) throw new Error('No window for this request')
+  return win
 }
 
-async function walk(dir: string, folder: string, acc: LoadedFile[]): Promise<void> {
-  if (acc.length >= MAX_FILES) return
-  let entries
-  try {
-    entries = await fs.readdir(dir, { withFileTypes: true })
-  } catch {
-    return
-  }
-  for (const entry of entries) {
-    if (acc.length >= MAX_FILES) return
-    if (entry.name.startsWith('.') && entry.name !== '.') continue
-    const full = path.join(dir, entry.name)
-    if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name)) continue
-      await walk(full, `${folder}/${entry.name}`, acc)
-      continue
-    }
-    if (!entry.isFile()) continue
-    const language = EXTENSIONS.get(path.extname(entry.name).toLowerCase())
-    if (!language) continue
-    try {
-      const stat = await fs.stat(full)
-      if (stat.size > MAX_BYTES) continue
-      acc.push({
-        // Absolute path: models are keyed by path, so two folders that both
-        // contain e.g. `src/index.ts` must not share one buffer.
-        path: full,
-        folder,
-        name: entry.name,
-        language,
-        content: await fs.readFile(full, 'utf8'),
-      })
-    } catch {
-      /* unreadable file — skip */
-    }
-  }
+const files = (n: number) => (n === 1 ? '1 file has' : `${n} files have`)
+
+/** True when it is fine to drop the current board. */
+async function confirmDiscard(win: BrowserWindow): Promise<boolean> {
+  if (unsaved === 0) return true
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'warning',
+    message: `${files(unsaved)} unsaved changes.`,
+    detail: 'They will be lost if you continue.',
+    buttons: ['Discard changes', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+  })
+  return response === 0
 }
 
-ipcMain.handle('canvas:openFolder', async (): Promise<LoadedFile[]> => {
-  const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
-  if (result.canceled || result.filePaths.length === 0) return []
-  const root = result.filePaths[0]
-  const acc: LoadedFile[] = []
-  // basename is empty when the filesystem root itself is opened.
-  await walk(root, path.basename(root) || 'root', acc)
-  return acc
+ipcMain.on('workspace:unsaved', (_event, count: number) => {
+  unsaved = Number(count) || 0
 })
+
+ipcMain.handle('workspace:open', async (event): Promise<OpenedFolder | null> => {
+  const win = senderWindow(event)
+  if (!(await confirmDiscard(win))) return null
+  const result = await dialog.showOpenDialog(win, { properties: ['openDirectory'] })
+  if (result.canceled || result.filePaths.length === 0) return null
+  const { workspace: next, opened } = await Workspace.open(result.filePaths[0], (changes) => {
+    if (next === workspace && !win.isDestroyed()) win.webContents.send('workspace:changes', changes)
+  })
+  if (opened.files.length === 0) {
+    // Nothing to show: the current board stays, and so does its watcher.
+    next.close()
+    return opened
+  }
+  workspace?.close()
+  workspace = next
+  return opened
+})
+
+/** Leave the opened folder, for the sample board. False when the user cancels. */
+ipcMain.handle('workspace:close', async (event): Promise<boolean> => {
+  if (!(await confirmDiscard(senderWindow(event)))) return false
+  workspace?.close()
+  workspace = null
+  return true
+})
+
+type SaveResult =
+  | { status: 'saved'; mtimeMs: number }
+  | { status: 'reloaded'; file: LoadedFile }
+  | { status: 'cancelled' }
+  | { status: 'failed'; message: string }
+
+ipcMain.handle(
+  'workspace:save',
+  async (event, file: { path: string; content: string; mtimeMs: number }): Promise<SaveResult> => {
+    const target = workspace
+    if (!target?.canWrite(file.path)) {
+      return { status: 'failed', message: 'This file is not in the opened folder.' }
+    }
+    try {
+      if (await target.changedSince(file.path, file.mtimeMs)) {
+        const { response } = await dialog.showMessageBox(senderWindow(event), {
+          type: 'warning',
+          message: `${path.basename(file.path)} was changed by another program.`,
+          detail: 'Overwrite it with your version, or load the version on disk and lose your edits?',
+          buttons: ['Overwrite', 'Load from disk', 'Cancel'],
+          defaultId: 2,
+          cancelId: 2,
+        })
+        if (response === 2) return { status: 'cancelled' }
+        if (response === 1) {
+          const fresh = await target.reload(file.path)
+          return fresh
+            ? { status: 'reloaded', file: fresh }
+            : { status: 'failed', message: 'The version on disk can no longer be read.' }
+        }
+      }
+      return { status: 'saved', mtimeMs: await target.write(file.path, file.content) }
+    } catch (error) {
+      return { status: 'failed', message: error instanceof Error ? error.message : String(error) }
+    }
+  },
+)
 
 function sendAction(win: BrowserWindow, action: string) {
   return () => {
@@ -106,6 +126,9 @@ function buildMenu(win: BrowserWindow): void {
           accelerator: 'CmdOrCtrl+Shift+R',
           click: sendAction(win, 'reset'),
         },
+        { type: 'separator' },
+        { label: 'Save', accelerator: 'CmdOrCtrl+S', click: sendAction(win, 'save') },
+        { label: 'Save All', accelerator: 'CmdOrCtrl+Shift+S', click: sendAction(win, 'save-all') },
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' },
       ],
@@ -163,6 +186,7 @@ function buildMenu(win: BrowserWindow): void {
         { label: 'Counter-scale', click: sendAction(win, 'mode-counter') },
         { label: 'Overlay', click: sendAction(win, 'mode-overlay') },
         { type: 'separator' },
+        { label: 'Tidy Up Board', click: sendAction(win, 'tidy') },
         { label: 'Run Click Test', click: sendAction(win, 'self-test') },
       ],
     },
@@ -210,6 +234,32 @@ function createWindow() {
   win.on('maximize', reportMaximized)
   win.on('unmaximize', reportMaximized)
   win.webContents.on('did-finish-load', reportMaximized)
+
+  win.on('close', (event) => {
+    if (unsaved === 0) return
+    event.preventDefault()
+    void dialog
+      .showMessageBox(win, {
+        type: 'warning',
+        message: `${files(unsaved)} unsaved changes.`,
+        detail: 'Save before closing?',
+        buttons: ['Save all', "Don't save", 'Cancel'],
+        defaultId: 0,
+        cancelId: 2,
+      })
+      .then(({ response }) => {
+        // The page saves, reports nothing unsaved, and closes the window again.
+        if (response === 0) sendAction(win, 'save-all-and-close')()
+        if (response === 1) win.destroy()
+      })
+  })
+  // A reload starts over with the sample board.
+  win.webContents.on('did-start-navigation', (details) => {
+    if (!details.isMainFrame || details.isSameDocument) return
+    unsaved = 0
+    workspace?.close()
+    workspace = null
+  })
 
   if (DEV_URL) {
     void win.loadURL(DEV_URL)

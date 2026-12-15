@@ -3,8 +3,9 @@
  * dotted grid, folder areas and file cards.
  *
  * All of it is instanced rectangles. Borders, rounded corners and the header
- * strip are computed in the fragment shader, so they stay sharp at any zoom;
- * each card's text is one layer of a mipmapped texture array, uploaded once.
+ * strip are computed in the fragment shader, so they stay sharp at any zoom.
+ * Card text comes from mipmapped texture arrays: every card has a small layer,
+ * and the cards near enough to read also borrow one of a fixed set of large ones.
  * Panning and zooming therefore only change three uniforms and issue one draw
  * call, whatever the number of files.
  */
@@ -13,8 +14,12 @@
 export const CARD_TEX_W = 448
 export const CARD_TEX_H = 320
 const MIP_LEVELS = 7
-const LAYER_CHUNK = 64
-const FLOATS = 13
+/** The small texture is the large one's mip chain from this level down: 112 × 80. */
+const SMALL_LEVEL = 2
+const SMALL_CHUNK = 64
+/** Large layers take 0.75 MB each; this is more cards than a readable zoom shows. */
+export const LARGE_LAYERS = 192
+const FLOATS = 14
 
 export interface SceneCard {
   x: number
@@ -22,8 +27,9 @@ export interface SceneCard {
   width: number
   height: number
   accent: Rgb
-  /** Layer in the texture array, or -1 while the text is not drawn yet. */
-  layer: number
+  /** Layers in the two texture arrays, or -1 while that one has no text yet. */
+  small: number
+  large: number
 }
 
 export interface SceneRegion {
@@ -76,14 +82,14 @@ const RECT_VS = `#version 300 es
 layout(location = 0) in vec4 aRect;
 layout(location = 1) in vec4 aColor;
 layout(location = 2) in vec4 aStyle;
-layout(location = 3) in float aLayer;
+layout(location = 3) in vec2 aLayers;
 uniform vec2 uView;
 uniform vec3 uCamera;
 out vec2 vPos;
 flat out vec2 vSize;
 flat out vec4 vColor;
 flat out vec4 vStyle;
-flat out float vLayer;
+flat out vec2 vLayers;
 void main() {
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
   // One screen pixel of slack so the anti-aliased edge is not cut off.
@@ -94,7 +100,7 @@ void main() {
   vSize = aRect.zw;
   vColor = aColor;
   vStyle = aStyle;
-  vLayer = aLayer;
+  vLayers = aLayers;
 }`
 
 // aStyle: kind (0 folder area, 1 card), corner radius, fill alpha, border alpha
@@ -103,7 +109,8 @@ precision highp float;
 precision highp sampler2DArray;
 uniform vec3 uCamera;
 uniform float uDpr;
-uniform sampler2DArray uCards;
+uniform sampler2DArray uSmall;
+uniform sampler2DArray uLarge;
 uniform vec3 uSurface;
 uniform vec3 uHeader;
 uniform vec3 uBorder;
@@ -111,14 +118,15 @@ in vec2 vPos;
 flat in vec2 vSize;
 flat in vec4 vColor;
 flat in vec4 vStyle;
-flat in float vLayer;
+flat in vec2 vLayers;
 out vec4 color;
 const float HEADER = 26.0;
 void main() {
   float px = 1.0 / (uCamera.z * uDpr);
   vec2 uv = vPos / vSize;
   // Sampled before any branch: derivatives are undefined in varying control flow.
-  vec4 text = texture(uCards, vec3(uv, max(vLayer, 0.0)), -0.4);
+  vec4 small = texture(uSmall, vec3(uv, max(vLayers.x, 0.0)), -0.4);
+  vec4 large = texture(uLarge, vec3(uv, max(vLayers.y, 0.0)), -0.4);
 
   vec2 q = abs(vPos - vSize * 0.5) - vSize * 0.5 + vStyle.y;
   float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - vStyle.y;
@@ -137,7 +145,8 @@ void main() {
   c = mix(c, uBorder, clamp(1.0 - abs(vPos.y - HEADER) / max(1.0, px), 0.0, 1.0));
   c = mix(c, vColor.rgb, clamp((3.0 - vPos.y) / px + 0.5, 0.0, 1.0));
   c = mix(c, vColor.rgb, clamp((3.5 - distance(vPos, vec2(12.5, 14.0))) / px + 0.5, 0.0, 1.0));
-  if (vLayer >= 0.0) c = text.rgb + c * (1.0 - text.a);
+  vec4 text = vLayers.y >= 0.0 ? large : vLayers.x >= 0.0 ? small : vec4(0.0);
+  c = text.rgb + c * (1.0 - text.a);
   c = mix(c, uBorder, clamp((d + w) / px + 0.5, 0.0, 1.0));
   color = vec4(c, inside);
 }`
@@ -172,8 +181,12 @@ export class SceneRenderer {
   private readonly vao: WebGLVertexArrayObject
   private readonly emptyVao: WebGLVertexArrayObject
   private readonly buffer: WebGLBuffer
-  private texture: WebGLTexture | null = null
-  private layers = 0
+  private readonly large: WebGLTexture
+  private small: WebGLTexture | null = null
+  private smallLayers = 0
+  /** How many cards can have text at all; 2048 on desktop GPUs, at least 256. */
+  readonly maxCards: number
+  private firstCard = 0
   private count = 0
   private readonly mips: CanvasRenderingContext2D[] = []
 
@@ -187,7 +200,7 @@ export class SceneRenderer {
     gl.bindVertexArray(this.vao)
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
     let offset = 0
-    for (const [location, size] of [4, 4, 4, 1].entries()) {
+    for (const [location, size] of [4, 4, 4, 2].entries()) {
       gl.enableVertexAttribArray(location)
       gl.vertexAttribPointer(location, size, gl.FLOAT, false, FLOATS * 4, offset * 4)
       gl.vertexAttribDivisor(location, 1)
@@ -204,7 +217,9 @@ export class SceneRenderer {
       ctx.imageSmoothingQuality = 'high'
       this.mips.push(ctx)
     }
-    this.ensureLayers(1)
+    this.maxCards = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS) as number
+    this.large = this.createArray(CARD_TEX_W, CARD_TEX_H, MIP_LEVELS, LARGE_LAYERS)
+    this.ensureCards(1)
   }
 
   /** Null when WebGL2 is unavailable; the DOM tiers take over. */
@@ -224,51 +239,56 @@ export class SceneRenderer {
     }
   }
 
-  get maxLayers(): number {
-    return this.gl.getParameter(this.gl.MAX_ARRAY_TEXTURE_LAYERS) as number
-  }
-
-  /** Make room for `needed` cards. Returns true when existing layers were lost. */
-  ensureLayers(needed: number): boolean {
-    if (needed <= this.layers) return false
+  private createArray(width: number, height: number, levels: number, layers: number): WebGLTexture {
     const { gl } = this
-    this.layers = Math.min(this.maxLayers, Math.ceil(needed / LAYER_CHUNK) * LAYER_CHUNK)
-    gl.deleteTexture(this.texture)
-    this.texture = gl.createTexture()
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture)
-    gl.texStorage3D(
-      gl.TEXTURE_2D_ARRAY,
-      MIP_LEVELS,
-      gl.RGBA8,
-      CARD_TEX_W,
-      CARD_TEX_H,
-      this.layers,
-    )
+    const texture = gl.createTexture()!
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture)
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, levels, gl.RGBA8, width, height, layers)
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    return texture
+  }
+
+  /** Make room for `needed` cards. Returns true when existing small layers were lost. */
+  ensureCards(needed: number): boolean {
+    if (Math.min(needed, this.maxCards) <= this.smallLayers) return false
+    this.smallLayers = Math.min(this.maxCards, (Math.ceil(needed / SMALL_CHUNK) + 1) * SMALL_CHUNK)
+    this.gl.deleteTexture(this.small)
+    this.small = this.createArray(
+      CARD_TEX_W >> SMALL_LEVEL,
+      CARD_TEX_H >> SMALL_LEVEL,
+      MIP_LEVELS - SMALL_LEVEL,
+      this.smallLayers,
+    )
     return true
   }
 
   /** Mips are built per card: generateMipmap would redo every layer for each edit. */
-  uploadCard(layer: number, source: HTMLCanvasElement): void {
-    const { gl } = this
+  uploadCard(small: number, large: number, source: HTMLCanvasElement): void {
+    if (large >= 0) this.uploadLevel(this.large, 0, large, source)
     let from = source
-    this.uploadLevel(0, layer, from)
     this.mips.forEach((ctx, i) => {
       const { width, height } = ctx.canvas
       ctx.clearRect(0, 0, width, height)
       ctx.drawImage(from, 0, 0, width, height)
       from = ctx.canvas
-      this.uploadLevel(i + 1, layer, from)
+      const level = i + 1
+      if (large >= 0) this.uploadLevel(this.large, level, large, from)
+      if (level >= SMALL_LEVEL) this.uploadLevel(this.small, level - SMALL_LEVEL, small, from)
     })
-    gl.flush()
+    this.gl.flush()
   }
 
-  private uploadLevel(level: number, layer: number, source: HTMLCanvasElement): void {
+  private uploadLevel(
+    texture: WebGLTexture | null,
+    level: number,
+    layer: number,
+    source: HTMLCanvasElement,
+  ): void {
     const { gl } = this
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture)
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture)
     gl.texSubImage3D(
       gl.TEXTURE_2D_ARRAY,
       level,
@@ -284,18 +304,30 @@ export class SceneRenderer {
     )
   }
 
+  /** Point one card of the current scene at other layers, without rebuilding it. */
+  setCardLayers(index: number, small: number, large: number): void {
+    const { gl } = this
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
+    gl.bufferSubData(
+      gl.ARRAY_BUFFER,
+      ((this.firstCard + index + 1) * FLOATS - 2) * 4,
+      new Float32Array([small, large]),
+    )
+  }
+
   /** Replace the scene. Painted in order: folder areas, then cards. */
   setScene(regions: SceneRegion[], cards: SceneCard[]): void {
     const { gl } = this
+    this.firstCard = regions.length
     this.count = regions.length + cards.length
     const data = new Float32Array(this.count * FLOATS)
     let at = 0
     for (const r of regions) {
-      data.set([r.x, r.y, r.width, r.height, ...r.color, 1, 0, 18, r.fill, r.border, -1], at)
+      data.set([r.x, r.y, r.width, r.height, ...r.color, 1, 0, 18, r.fill, r.border, -1, -1], at)
       at += FLOATS
     }
     for (const c of cards) {
-      data.set([c.x, c.y, c.width, c.height, ...c.accent, 1, 1, 9, 1, 1, c.layer], at)
+      data.set([c.x, c.y, c.width, c.height, ...c.accent, 1, 1, 9, 1, 1, c.small, c.large], at)
       at += FLOATS
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
@@ -343,7 +375,11 @@ export class SceneRenderer {
     gl.uniform3f(this.uniform(this.rects, 'uSurface'), ...colors.surface)
     gl.uniform3f(this.uniform(this.rects, 'uHeader'), ...colors.header)
     gl.uniform3f(this.uniform(this.rects, 'uBorder'), ...colors.border)
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture)
+    gl.uniform1i(this.uniform(this.rects, 'uLarge'), 1)
+    gl.activeTexture(gl.TEXTURE1)
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.large)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.small)
     gl.bindVertexArray(this.vao)
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count)
   }
@@ -357,7 +393,8 @@ export class SceneRenderer {
 
   dispose(): void {
     const { gl } = this
-    gl.deleteTexture(this.texture)
+    gl.deleteTexture(this.small)
+    gl.deleteTexture(this.large)
     gl.deleteBuffer(this.buffer)
     gl.deleteVertexArray(this.vao)
     gl.deleteVertexArray(this.emptyVao)

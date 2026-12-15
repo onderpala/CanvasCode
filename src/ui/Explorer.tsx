@@ -7,6 +7,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
 } from 'react'
+import { flushSync } from 'react-dom'
 import { buildTree, FOLDER_HUES, type FolderTree } from '../canvas/folders'
 import { languageBadge, languageColor } from '../canvas/languages'
 import { selectTier, useApp } from '../store'
@@ -60,6 +61,9 @@ function flatten(tree: FolderTree<ExplorerFile>, collapsed: ReadonlySet<string>)
   return rows
 }
 
+/** Matches .explorer__row in styles.css. */
+const ROW_HEIGHT = 24
+const OVERSCAN = 12
 const NOTHING: ReadonlySet<string> = new Set()
 
 export const Explorer = memo(function Explorer({
@@ -73,6 +77,7 @@ export const Explorer = memo(function Explorer({
   const [cursor, setCursor] = useState<string | null>(null)
   const accents = useApp((s) => !!s.plugins['language-accents'])
   const listRef = useRef<HTMLDivElement | null>(null)
+  const [scroll, setScroll] = useState({ top: 0, height: 800 })
 
   const q = query.trim().toLowerCase()
   const tree = useMemo(() => {
@@ -95,16 +100,42 @@ export const Explorer = memo(function Explorer({
     })
   }, [selectedId, files])
 
-  const rowElement = (key: string) =>
-    listRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)
+  // Only the rows in view are in the DOM: a large folder has thousands.
+  const first = Math.max(0, Math.floor(scroll.top / ROW_HEIGHT) - OVERSCAN)
+  const shown = rows.slice(first, Math.ceil((scroll.top + scroll.height) / ROW_HEIGHT) + OVERSCAN)
+
+  useEffect(() => {
+    const list = listRef.current
+    if (!list) return
+    const measure = () => setScroll({ top: list.scrollTop, height: list.clientHeight })
+    const resize = new ResizeObserver(measure)
+    resize.observe(list)
+    list.addEventListener('scroll', measure, { passive: true })
+    return () => {
+      resize.disconnect()
+      list.removeEventListener('scroll', measure)
+    }
+  }, [])
+
+  const reveal = (index: number) => {
+    const list = listRef.current
+    if (!list) return
+    const top = index * ROW_HEIGHT
+    if (top < list.scrollTop) list.scrollTop = top
+    else if (top + ROW_HEIGHT > list.scrollTop + list.clientHeight) {
+      list.scrollTop = top + ROW_HEIGHT - list.clientHeight
+    }
+    // Render the rows there now, so one of them can take focus.
+    flushSync(() => setScroll({ top: list.scrollTop, height: list.clientHeight }))
+  }
 
   // Once per selection: collapsing something else later must not scroll back.
   const revealed = useRef<string | null>(null)
   useEffect(() => {
     if (revealed.current === selectedId) return
-    const row = selectedId && rowElement(`f:${selectedId}`)
-    if (row) row.scrollIntoView({ block: 'nearest' })
-    if (row || !selectedId) revealed.current = selectedId
+    const index = rows.findIndex((r) => r.key === `f:${selectedId}`)
+    if (index >= 0) queueMicrotask(() => reveal(index))
+    if (index >= 0 || !selectedId) revealed.current = selectedId
   }, [selectedId, rows])
 
   const setOpen = (path: string, open: boolean) =>
@@ -127,9 +158,11 @@ export const Explorer = memo(function Explorer({
     const row = rows[current]
     if (!row) return
     const go = (index: number) => {
-      const target = rows[Math.min(rows.length - 1, Math.max(0, index))]
-      setCursor(target.key)
-      rowElement(target.key)?.focus()
+      const to = Math.min(rows.length - 1, Math.max(0, index))
+      const { key } = rows[to]
+      setCursor(key)
+      reveal(to)
+      listRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus()
     }
     switch (e.key) {
       case 'ArrowDown':
@@ -171,7 +204,7 @@ export const Explorer = memo(function Explorer({
     <aside className="explorer" aria-label="Workspace explorer">
       <div className="panel-head">
         <span className="panel-head__title">Explorer</span>
-        <span className="panel-head__count">{files.length} files</span>
+        <span className="panel-head__count">{files.length.toLocaleString('en')} files</span>
         <button
           type="button"
           className="explorer__collapse"
@@ -196,7 +229,8 @@ export const Explorer = memo(function Explorer({
         />
       </div>
       <div className="explorer__list" role="tree" aria-label="Files" ref={listRef} onKeyDown={onKeyDown}>
-        {rows.map((row, i) => (
+        <div style={{ height: first * ROW_HEIGHT }} />
+        {shown.map((row, i) => (
           <div
             key={row.key}
             data-key={row.key}
@@ -204,7 +238,9 @@ export const Explorer = memo(function Explorer({
             aria-level={row.depth + 1}
             aria-expanded={row.kind === 'folder' ? row.open : undefined}
             aria-selected={row.kind === 'file' && row.file.id === selectedId}
-            tabIndex={i === current ? 0 : -1}
+            tabIndex={first + i === current ? 0 : -1}
+            aria-posinset={first + i + 1}
+            aria-setsize={rows.length}
             className={`explorer__row is-${row.kind}`}
             style={{ '--depth': row.depth } as CSSProperties}
             title={row.kind === 'file' ? row.file.path : row.tree.path}
@@ -253,11 +289,12 @@ export const Explorer = memo(function Explorer({
                   {languageBadge(row.file.language)}
                 </span>
                 <span className="explorer__name">{row.file.name}</span>
-                <LiveMark id={row.file.id} />
+                <FileMarks file={row.file} />
               </>
             )}
           </div>
         ))}
+        <div style={{ height: Math.max(0, rows.length - first - shown.length) * ROW_HEIGHT }} />
         {rows.length === 0 && (
           <div className="explorer__empty">
             {q ? `Nothing matches “${query}”.` : 'Open a folder to see its files.'}
@@ -269,7 +306,13 @@ export const Explorer = memo(function Explorer({
 })
 
 /** Subscribes alone, so a file going live does not re-render the whole tree. */
-function LiveMark({ id }: { id: string }) {
-  const live = useApp((s) => selectTier(id)(s) === 'live')
-  return live ? <span className="explorer__live" title="Open in a live editor" /> : null
+function FileMarks({ file }: { file: ExplorerFile }) {
+  const live = useApp((s) => selectTier(file.id)(s) === 'live')
+  const unsaved = useApp((s) => file.path in s.unsaved)
+  return (
+    <>
+      {unsaved && <span className="explorer__unsaved" title="Unsaved changes" />}
+      {live && <span className="explorer__live" title="Open in a live editor" />}
+    </>
+  )
 }

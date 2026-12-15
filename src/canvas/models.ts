@@ -33,6 +33,85 @@ export function onModelChange(listener: ChangeListener): () => void {
   return () => changeListeners.delete(listener)
 }
 
+/**
+ * Version of each buffer that matches the disk. Monaco's alternative version id
+ * returns to an earlier value on undo, so undoing back to the saved text counts
+ * as unmodified.
+ */
+const savedVersions = new Map<string, number>()
+
+export function isModified(path: string): boolean {
+  const model = peekModel(path)
+  return !!model && model.getAlternativeVersionId() !== savedVersions.get(path)
+}
+
+/**
+ * Version on disk each file's buffer is based on; saving compares against it.
+ * The sample board has no entries: its edits have nowhere to go.
+ */
+export const diskVersions = new Map<string, number>()
+
+function reportModified(path: string): void {
+  useApp.getState().setUnsaved(path, diskVersions.has(path) && isModified(path))
+}
+
+export const modelVersion = (path: string) => peekModel(path)?.getAlternativeVersionId()
+
+/** Text to write to disk, with the file's own line endings and byte order mark. */
+export const modelText = (path: string) =>
+  peekModel(path)?.getValue(monaco.editor.EndOfLinePreference.TextDefined, true)
+
+export function markSaved(path: string, version: number): void {
+  savedVersions.set(path, version)
+  reportModified(path)
+}
+
+/**
+ * Bring an open buffer in line with the disk. Only the part that differs is
+ * replaced, so cursors elsewhere stay put and the change can be undone.
+ */
+export function applyDiskContent(path: string, content: string): void {
+  const model = peekModel(path)
+  if (!model) return
+  const eol = content.includes('\r\n') ? '\r\n' : '\n'
+  if (model.getEOL() !== eol && content.includes('\n')) {
+    model.pushEOL(eol === '\n' ? monaco.editor.EndOfLineSequence.LF : monaco.editor.EndOfLineSequence.CRLF)
+  }
+  const next = content.replace(/^\uFEFF/, '').replace(/\r\n|\r|\n/g, eol)
+  const current = model.getValue()
+  if (current !== next) {
+    const shortest = Math.min(current.length, next.length)
+    let start = 0
+    while (start < shortest && current[start] === next[start]) start++
+    let end = 0
+    while (
+      end < shortest - start &&
+      current[current.length - 1 - end] === next[next.length - 1 - end]
+    ) {
+      end++
+    }
+    // Never cut a line ending in half.
+    if (start > 0 && current[start - 1] === '\r') start--
+    if (end > 0 && current[current.length - end] === '\n' && eol === '\r\n') end--
+    model.pushStackElement()
+    model.pushEditOperations(
+      [],
+      [
+        {
+          range: monaco.Range.fromPositions(
+            model.getPositionAt(start),
+            model.getPositionAt(current.length - end),
+          ),
+          text: next.slice(start, next.length - end),
+        },
+      ],
+      () => null,
+    )
+    model.pushStackElement()
+  }
+  markSaved(path, model.getAlternativeVersionId())
+}
+
 /** The buffer for `path` if something has opened it; never creates one. */
 export function peekModel(path: string): monaco.editor.ITextModel | undefined {
   const model = models.get(path)
@@ -53,10 +132,19 @@ export function getModel(path: string, content: string, language: string): monac
   })
   const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(content, language, uri)
   models.set(path, model)
+  savedVersions.set(path, model.getAlternativeVersionId())
   // Released with the model when it is disposed.
-  model.onDidChangeContent(() => changeListeners.forEach((listener) => listener(path)))
+  model.onDidChangeContent(() => {
+    reportModified(path)
+    changeListeners.forEach((listener) => listener(path))
+  })
   reportModels()
   return model
+}
+
+export function pathOfModel(model: monaco.editor.ITextModel): string | null {
+  for (const [path, candidate] of models) if (candidate === model) return path
+  return null
 }
 
 export function modelCount(): number {
@@ -73,6 +161,8 @@ export function resetModels(): void {
     if (!model.isDisposed()) model.dispose()
   }
   models.clear()
+  savedVersions.clear()
+  useApp.getState().clearUnsaved()
   reportModels()
 }
 
@@ -82,6 +172,8 @@ export function disposeUnreferenced(referenced: Set<string>): void {
     if (referenced.has(path)) continue
     if (!model.isDisposed()) model.dispose()
     models.delete(path)
+    savedVersions.delete(path)
+    useApp.getState().setUnsaved(path, false)
   }
   reportModels()
 }
