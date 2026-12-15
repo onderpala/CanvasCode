@@ -14,6 +14,7 @@ const app = spawn(executable, [`--remote-debugging-port=${PORT}`, `--user-data-d
 })
 let exited = false
 app.on('exit', () => (exited = true))
+let report = async () => {}
 
 async function until(what, check, ms = 60_000) {
   for (const end = Date.now() + ms; Date.now() < end; await wait(300)) {
@@ -49,6 +50,26 @@ try {
   const run = async (expression) =>
     (await send('Runtime.evaluate', { expression, returnByValue: true })).result.value
 
+  report = async () => {
+    console.log(
+      'State:',
+      await run(`JSON.stringify({
+        platform: window.canvas?.platform,
+        window: [innerWidth, innerHeight, document.visibilityState],
+        view: document.querySelector('.react-flow__viewport')?.style.transform,
+        windowButtons: document.querySelectorAll('.window-controls button').length,
+        gpuCanvas: !!document.querySelector('.gpu-canvas'),
+        liveEditors: document.querySelectorAll('.tier-live').length,
+        editorsWithCode: document.querySelectorAll('.tier-live .view-line').length,
+        fps: document.querySelector('.stats__value')?.textContent,
+      })`),
+    )
+    if (errors.length > 0) console.log('Errors on the page:', errors.join('\n'))
+    if (!screenshot) return
+    const shot = await Promise.race([send('Page.captureScreenshot'), wait(15_000)])
+    if (shot) fs.writeFileSync(screenshot, Buffer.from(shot.data, 'base64'))
+  }
+
   await send('Runtime.enable')
   await until('the Explorer', () => run(`document.querySelectorAll('.explorer__row').length > 10`))
   await run(`document.querySelector('.explorer__row.is-file').click()`)
@@ -56,24 +77,13 @@ try {
     run(`document.querySelectorAll('.tier-live .view-line span[class*=mtk]').length > 5`),
   )
   await wait(1500)
-  console.log(
-    'Started:',
-    await run(`JSON.stringify({
-      platform: window.canvas.platform,
-      windowButtons: document.querySelectorAll('.window-controls button').length,
-      gpuCanvas: !!document.querySelector('.gpu-canvas'),
-      liveEditors: document.querySelectorAll('.tier-live').length,
-    })`),
-  )
-  if (screenshot) {
-    const { data } = await send('Page.captureScreenshot')
-    fs.writeFileSync(screenshot, Buffer.from(data, 'base64'))
-  }
-  if (errors.length > 0) throw new Error(`Errors on the page:\n${errors.join('\n')}`)
+  if (errors.length > 0) throw new Error('The page reported errors')
+  console.log('Started.')
 } catch (error) {
   console.error(error)
   process.exitCode = 1
 } finally {
+  if (!exited) await report()
   app.kill()
   await wait(1000)
   process.exit()
