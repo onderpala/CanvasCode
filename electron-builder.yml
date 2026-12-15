@@ -1,0 +1,31 @@
+appId: io.github.onderpala.canvascode
+productName: CanvasCode
+directories:
+  output: release
+  buildResources: resources
+# Vite bundles everything the app needs, so no node_modules are shipped.
+files:
+  - dist
+  - dist-electron
+  - package.json
+  - '!node_modules'
+electronLanguages: [en-US, tr]
+publish: null
+win:
+  icon: resources/icon.png
+  target:
+    - target: nsis
+      arch: x64
+    - target: portable
+      arch: x64
+nsis:
+  # Per user, so no administrator rights are needed.
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  artifactName: CanvasCode-Setup-${version}.${ext}
+portable:
+  artifactName: CanvasCode-Portable-${version}.${ext}
+linux:
+  icon: resources/icon.png
+  target: dir

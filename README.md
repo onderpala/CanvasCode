@@ -4,7 +4,18 @@ A throwaway-quality spike with one job: **find out whether Monaco survives livin
 
 Everything else about CanvasCode (chat nodes, context edges, agents, persistence) depends on the answer, so nothing else is built here.
 
-## Run it
+## Download
+
+Windows: get the `.exe` from [Releases](https://github.com/onderpala/CanvasCode/releases/latest).
+*Setup* installs the app; *Portable* is one file that runs as is. Neither needs
+Node.js or npm. The files are unsigned, so Windows may ask for confirmation the
+first time: **More info → Run anyway**.
+
+To publish a version, raise `version` in `package.json` and push a matching tag
+such as `v0.2.0`. GitHub Actions builds on Windows, starts the app to check it,
+and creates the release.
+
+## Run it from source
 
 ```bash
 npm install

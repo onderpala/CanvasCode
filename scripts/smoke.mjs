@@ -1,0 +1,80 @@
+// Start a packaged app, check that the board and a live editor come up, and
+// save a screenshot. Usage: node scripts/smoke.mjs <executable> [screenshot.png]
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+const [executable, screenshot] = process.argv.slice(2)
+const PORT = 9377
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'canvascode-smoke-'))
+const app = spawn(executable, [`--remote-debugging-port=${PORT}`, `--user-data-dir=${userData}`], {
+  stdio: 'inherit',
+})
+let exited = false
+app.on('exit', () => (exited = true))
+
+async function until(what, check, ms = 60_000) {
+  for (const end = Date.now() + ms; Date.now() < end; await wait(300)) {
+    if (exited) throw new Error(`The app exited while waiting for ${what}`)
+    const value = await check().catch(() => null)
+    if (value) return value
+  }
+  throw new Error(`Timed out waiting for ${what}`)
+}
+
+try {
+  const target = await until('the window', async () => {
+    const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()
+    return targets.find((t) => t.url.startsWith('app://'))
+  })
+  const socket = new WebSocket(target.webSocketDebuggerUrl)
+  await new Promise((resolve) => (socket.onopen = resolve))
+  let id = 0
+  const pending = new Map()
+  const errors = []
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data)
+    pending.get(message.id)?.(message.result)
+    if (message.method === 'Runtime.exceptionThrown') {
+      errors.push(message.params.exceptionDetails.exception?.description)
+    }
+  }
+  const send = (method, params = {}) =>
+    new Promise((resolve) => {
+      pending.set(++id, resolve)
+      socket.send(JSON.stringify({ id, method, params }))
+    })
+  const run = async (expression) =>
+    (await send('Runtime.evaluate', { expression, returnByValue: true })).result.value
+
+  await send('Runtime.enable')
+  await until('the Explorer', () => run(`document.querySelectorAll('.explorer__row').length > 10`))
+  await run(`document.querySelector('.explorer__row.is-file').click()`)
+  await until('a live editor with highlighted code', () =>
+    run(`document.querySelectorAll('.tier-live .view-line span[class*=mtk]').length > 5`),
+  )
+  await wait(1500)
+  console.log(
+    'Started:',
+    await run(`JSON.stringify({
+      platform: window.canvas.platform,
+      windowButtons: document.querySelectorAll('.window-controls button').length,
+      gpuCanvas: !!document.querySelector('.gpu-canvas'),
+      liveEditors: document.querySelectorAll('.tier-live').length,
+    })`),
+  )
+  if (screenshot) {
+    const { data } = await send('Page.captureScreenshot')
+    fs.writeFileSync(screenshot, Buffer.from(data, 'base64'))
+  }
+  if (errors.length > 0) throw new Error(`Errors on the page:\n${errors.join('\n')}`)
+} catch (error) {
+  console.error(error)
+  process.exitCode = 1
+} finally {
+  app.kill()
+  await wait(1000)
+  process.exit()
+}

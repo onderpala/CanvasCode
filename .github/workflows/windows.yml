@@ -1,0 +1,68 @@
+name: Windows app
+
+# Builds and tests on every push to main. A version tag also publishes a release.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Check that the tag matches package.json
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm ci
+      - run: npm test
+      - run: npm run package:win
+      - name: Start the packaged app
+        run: node scripts/smoke.mjs release/win-unpacked/CanvasCode.exe smoke.png
+      - name: Install it and start the installed app
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'CanvasCode'
+          Start-Process -Wait (Get-Item release/CanvasCode-Setup-*.exe) -ArgumentList '/S', "/D=$dir"
+          node scripts/smoke.mjs (Join-Path $dir 'CanvasCode.exe')
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: smoke
+          path: smoke.png
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: release/CanvasCode-*.exe
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: files
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd files && sha256sum *.exe > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" files/* \
+            --verify-tag --title "CanvasCode $GITHUB_REF_NAME" --notes-file .github/release-notes.md
