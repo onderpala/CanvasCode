@@ -1,3 +1,10 @@
+## What's new
+
+- **Attach files to the screen.** The pin on a card keeps that file in place while the canvas moves. Drag it anywhere or dock it left or right; the pin in its title bar returns it to the canvas.
+- **Hide files and folders** on the canvas, from the Explorer or the right-click menu.
+- **Right-click menus** on files, folders, the canvas and the editor.
+- **A simpler window.** Zoom settings and statistics are in the View menu, and statistics are off at first.
+
 ## Download for Windows
 
 - **CanvasCode-Setup** installs the app, with a Start menu entry. No administrator rights needed.
