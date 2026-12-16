@@ -7,7 +7,7 @@ restart: the app notices each saved file and reloads only that plugin.
 
 1. Open the **Plugins** panel (`Ctrl+Shift+P`) and choose **Create plugin**.
 2. Say what it should do. **Create with Claude** has your own Claude Code write it in a
-   terminal next to your work; **Create a starting point only** gives you a small plugin that works.
+   terminal next to your work, and gives it all it needs to know about plugins; **Create a starting point only** gives you a small plugin that works.
 3. It is on from the start. **Show folder** opens its files; **Edit files** opens them on the canvas.
 
 You can also make a folder yourself in the plugins folder (**Open folder** in the panel), or
@@ -88,7 +88,14 @@ to the opened folder, with `/` between the parts.
   that works in browsers in the folder and import it with its path, `./lib/name.js`.
 - **Text from files is data.** Escape it before using `innerHTML`.
 - **Problems** show on the plugin's card and, for plugins made in the app, in `.canvascode/log.txt`.
-- The folder `.canvascode` has this guide and the types. The app makes it; it is not part of the plugin.
+- **Limits.** The list has the text files on the board: at most 2,000, each up to 400 KB, no images.
+  There is no way to create, rename or delete files, run programs, or go to a line. Text on a badge is cut at 8 characters.
+  Commands and badges go away when the page that added them reloads or closes, so add those that should stay in `main`.
+  `alert`, `confirm`, `prompt` and new windows do not work in a plugin; downloads do.
+- **`edit` comes while typing,** up to eight times a second. Wait for a pause before doing something slow.
+- The folder `.canvascode` is made by the app and is not part of the plugin. It has this guide, the types, and `BRIEF.md`:
+  the API, the rules, examples and your request in one file. Claude gets it with the first message; give it to any
+  other assistant you work with.
 
 ## How plugins are kept apart
 

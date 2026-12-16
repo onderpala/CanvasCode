@@ -16,6 +16,9 @@ const EXAMPLES: Record<string, string> = import.meta.glob('../examples/plugins/*
 const SETTLE_MS = 150
 const MOST_FILES = 1000
 const MAX_LOG = 100_000
+/** Files of a plugin that go along with the first message to Claude. */
+const MOST_SENT = 10
+const MAX_SENT = 20_000
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
@@ -25,6 +28,51 @@ const TYPES: Record<string, string> = {
 
 const BACKGROUND = (main: string) =>
   `<!doctype html><meta charset="utf-8"><script type="module" src="/canvascode.js"></script><script type="module" src="/${main}"></script>`
+
+/** What a plugin for the window and one for the board look like. The Markdown parser itself teaches nothing here. */
+const SHOWN = ['todo-finder/', 'markdown-preview/'].flatMap((folder) =>
+  Object.entries(EXAMPLES).filter(([file]) => file.includes(`/${folder}`) && !file.endsWith('/markdown.js')),
+)
+
+/**
+ * All that is needed to write a plugin, in one file. It goes along with the first
+ * message to Claude, so nothing has to be looked up, here or in the app's own code.
+ */
+function writeBrief(title: string, request: string | null): string {
+  const block = (name: string, text: string) => `### ${name}\n\n~~~~\n${text.trim()}\n~~~~\n`
+  // How to start one and how to share one are for people.
+  const guide = GUIDE.split(/^(?=## )/m).slice(1).filter((part) => !/^## (Start|Sharing)/.test(part)).join('')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1') // Links lead to files that are not here.
+  return [
+    `# Writing the CanvasCode plugin “${title}”\n`,
+    `CanvasCode is a desktop app that shows the files of a folder as cards with code editors on a canvas. This folder
+is one plugin for it. Everything a plugin can do is in this file, which the app wrote for its own version. CanvasCode's source
+code is not here and not needed: do not search for it, for documentation, or outside this folder.\n`,
+    `## How to work
+
+- Write and change files with your tools for files (Write, Edit, Read), never with shell commands. Saving a file here needs no
+  approval, but each command stops to ask the user, who wants to go on with other work. No command is needed for a plugin, checks included.
+- Plain JavaScript modules, HTML and CSS: no build step, no packages to install, no Git needed.
+- Keep \`id\` in plugin.json, and give it a \`description\` that says what the plugin does. Leave out \`main\` or \`panel\`, and delete
+  its files, when the plugin does not need it.
+- The plugin is on while you work, and reloads by itself after each save. Write files that others import first.
+- You cannot see its window. When done, read \`.canvascode/log.txt\` if it exists: errors and \`console.error\` of the plugin go there, with the time.
+  No such file means no errors so far.
+- If the request needs something a plugin cannot do, say so and offer what comes closest.
+- End with one or two sentences on how to use the plugin, and name any new permission or site: it waits until the user agrees to it
+  on the plugin's card.
+- Do not change anything in \`.canvascode\`.\n`,
+    guide,
+    `## canvascode.d.ts: everything \`/canvascode.js\` offers\n\n~~~~ts\n${CLIENT_TYPES.trim()}\n~~~~\n`,
+    `## canvascode.css: the looks that come with it\n\n~~~~css\n${CLIENT_CSS.trim()}\n~~~~\n`,
+    '## Two plugins that work\n',
+    ...SHOWN.map(([file, text]) => block(file.split('/').slice(-2).join('/'), text)),
+    '## What the user asked for\n',
+    request
+      ? `${request}\n\nIf the plugin already does this, ask the user what to change instead.\n`
+      : 'Nothing yet. Say in a sentence what the plugin does now, and ask the user what to change.\n',
+  ].join('\n')
+}
 
 /** Files the app makes for whoever writes a plugin, Claude included. Not part of the plugin. */
 const HELP_FOLDER = '.canvascode'
@@ -225,16 +273,35 @@ export class Plugins {
     return id
   }
 
-  /** The guide of this version of the app, where Claude can read it without leaving the folder. */
+  /** The guide of this version of the app, and the same with all the rest Claude needs. */
   async writeHelp(id: string): Promise<string> {
     const folder = this.folder(id)
+    const title = this.list.find((p) => p.id === id)!.name
     const help = path.join(folder, HELP_FOLDER)
     await fs.mkdir(help, { recursive: true })
     await fs.writeFile(path.join(help, 'GUIDE.md'), GUIDE)
     await fs.writeFile(path.join(help, 'canvascode.d.ts'), CLIENT_TYPES)
+    const request = await fs.readFile(path.join(help, 'REQUEST.md'), 'utf8').catch(() => '')
+    await fs.writeFile(path.join(help, 'BRIEF.md'), writeBrief(title, request.replace(/^# .*\n/, '').trim() || null))
     // Keeps these out of the plugin's own repository.
     await fs.writeFile(path.join(help, '.gitignore'), '*\n')
     return folder
+  }
+
+  /** The first message to Claude. Files named with @ are sent along with it. */
+  async task(id: string): Promise<string> {
+    const folder = await this.writeHelp(id)
+    const files: string[] = []
+    for (const name of (await fs.readdir(folder)).sort()) {
+      // The message is part of a command line.
+      if (files.length === MOST_SENT || !/^[\w-][\w.-]*\.(json|js|mjs|html|css)$/.test(name)) continue
+      const stat = await fs.lstat(path.join(folder, name))
+      if (stat.isFile() && stat.size <= MAX_SENT) files.push(`@${name}`)
+    }
+    return (
+      `Work on this CanvasCode plugin as @${HELP_FOLDER}/BRIEF.md says. It has the request, the whole API and examples, so there is nothing to look up. ` +
+      `The files so far: ${files.join(' ')}`
+    )
   }
 
   async install(address: string, access: GitAccess, onProgress: (line: string) => void): Promise<string> {

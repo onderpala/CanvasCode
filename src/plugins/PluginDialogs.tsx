@@ -65,7 +65,8 @@ export function CreateDialog({ onCreate, onClose }: CreateDialogProps) {
           />
         </label>
         <p className="plugin-dialog__note">
-          Claude writes it in a terminal next to your work, with your own Claude Code. The plugin is on from the start and
+          Claude writes it in a terminal next to your work, with your own Claude Code. It gets your text together with
+          everything about writing plugins. The plugin is on from the start and
           reloads each time a file of it is saved. It can read the files in the folder you have open; anything more, it has to ask for.
         </p>
         {problem && <p className="plugin-card__problem" role="alert">{problem}</p>}

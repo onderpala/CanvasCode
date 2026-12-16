@@ -366,20 +366,15 @@ answer('plugins:open', async (event, id: string): Promise<OpenedFolder | null> =
 })
 ipcMain.on('plugins:log', (_event, id: string, line: string) => void plugins.log(id, String(line)).catch(() => {}))
 
-const PLUGIN_TASK =
-  'Read .canvascode/GUIDE.md, then .canvascode/REQUEST.md if it exists. Build the CanvasCode plugin in this folder as the request says. ' +
-  'The plugin is turned on and reloads each time you save, and what goes wrong in it is written to .canvascode/log.txt. ' +
-  'Without a request, read the plugin and ask me what to change.'
-
-/** Claude Code in the folder of a plugin, with the guide at hand. */
+/** Claude Code in the folder of a plugin, with all it needs to know in the first message. */
 async function pluginAgent(id: string) {
   const command = await findClaude()
   if (!command) throw new Error('Claude Code is not installed.')
-  const cwd = await plugins.writeHelp(id)
+  const task = await plugins.task(id)
   return {
-    cwd: await fs.realpath(cwd),
+    cwd: await fs.realpath(plugins.folder(id)),
     // Edits need no question each: this folder only has the plugin. Commands still do.
-    program: { name: 'Claude Code', ...commandLine(command, ['--permission-mode', 'acceptEdits', PLUGIN_TASK]) },
+    program: { name: 'Claude Code', ...commandLine(command, ['--permission-mode', 'acceptEdits', task]) },
   }
 }
 

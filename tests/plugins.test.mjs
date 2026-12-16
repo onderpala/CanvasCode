@@ -56,6 +56,17 @@ test('plugins are made, served, noticed when they change, and kept to their fold
     }
     assert.equal((await get('plugin://other/main.js'))[0], 404)
 
+    await fs.writeFile(path.join(root, id, 'a b" & c.js'), '')
+    const task = await plugins.task(id)
+    assert.ok(task.endsWith('The files so far: @main.js @panel.html @panel.js @plugin.json') && !/["\n%]/.test(task), task)
+    const brief = await fs.readFile(path.join(root, id, '.canvascode/BRIEF.md'), 'utf8')
+    for (const part of ['Count "words"\nplease', '## plugin.json', 'export interface Canvas', '### todo-finder/main.js', 'var(--surface)']) {
+      assert.ok(brief.includes(part), part)
+    }
+    assert.ok(!brief.includes('## Sharing') && !brief.includes('](') && brief.length < 30_000)
+    await plugins.task('word-count-2')
+    assert.match(await fs.readFile(path.join(root, 'word-count-2/.canvascode/BRIEF.md'), 'utf8'), /Nothing yet\. Say/)
+
     const before = seen.length
     await fs.writeFile(path.join(root, id, 'main.js'), '// new')
     for (let i = 0; i < 40 && seen.length === before; i++) await new Promise((r) => setTimeout(r, 50))
