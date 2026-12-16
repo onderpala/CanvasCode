@@ -157,6 +157,15 @@ export function getModel(path: string, content: string, language: string): monac
   return model
 }
 
+/** A buffer cannot change its name, so the text moves to a new one. The old one goes with its last card. */
+export function moveModel(from: string, to: string, onDisk: string, language: string): void {
+  const old = peekModel(from)
+  if (!old || from === to) return
+  const text = isModified(from) ? old.getValue() : null
+  const model = getModel(to, onDisk, language)
+  if (text !== null) editText(model, text)
+}
+
 export function pathOfModel(model: monaco.editor.ITextModel): string | null {
   for (const [path, candidate] of models) if (candidate === model) return path
   return null

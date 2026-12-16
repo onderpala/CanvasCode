@@ -19,8 +19,12 @@ import { HEADER_HEIGHT } from './languages'
 
 const MAX_SNAPSHOTS = 64
 
-const FONT = '11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
-const LINE_HEIGHT = 11 * 1.45
+const fontOf = (size: number) => `${size}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`
+/** Of the names on the cards, whatever the size of the text below. */
+const FONT = fontOf(11)
+/** Drawn a little smaller than in the editor, which spaces letters differently. */
+const drawnSize = (fontPx: number) => (fontPx * 11) / 12
+const lineHeight = (fontPx: number) => drawnSize(fontPx) * 1.45
 const PAD_X = 8
 const PAD_Y = 6
 
@@ -50,8 +54,8 @@ let probe: HTMLSpanElement | null = null
 /** Bumped on clear so an in-flight render from before a Reset cannot repopulate the cache. */
 let epoch = 0
 
-function snapshotKey(path: string, version: number, width: number, height: number): string {
-  return `${path}@${version}@${width}x${height}`
+function snapshotKey(path: string, version: number, width: number, height: number, fontPx: number): string {
+  return `${path}@${version}@${width}x${height}@${fontPx}`
 }
 
 function resolveTokenStyle(className: string): TokenStyle {
@@ -108,8 +112,9 @@ async function buildSnapshot(
   model: monaco.editor.ITextModel,
   width: number,
   height: number,
+  fontPx: number,
 ): Promise<HTMLCanvasElement> {
-  const maxLines = Math.ceil(height / LINE_HEIGHT)
+  const maxLines = Math.ceil(height / lineHeight(fontPx))
   const source = model.getValueInRange({
     startLineNumber: 1,
     startColumn: 1,
@@ -125,21 +130,23 @@ async function buildSnapshot(
   const ctx = canvas.getContext('2d')
   if (!ctx) return canvas
 
-  drawRuns(ctx, lines, width, height)
+  drawRuns(ctx, lines, width, height, fontPx)
   return canvas
 }
 
-function drawRuns(ctx: CanvasRenderingContext2D, lines: Run[][], width: number, height: number) {
+function drawRuns(ctx: CanvasRenderingContext2D, lines: Run[][], width: number, height: number, fontPx: number) {
   ctx.textBaseline = 'middle'
-  const maxLines = Math.min(lines.length, Math.ceil(height / LINE_HEIGHT))
+  const step = lineHeight(fontPx)
+  const font = fontOf(drawnSize(fontPx))
+  const maxLines = Math.min(lines.length, Math.ceil(height / step))
   for (let i = 0; i < maxLines; i++) {
     let x = PAD_X
-    const y = PAD_Y + i * LINE_HEIGHT + LINE_HEIGHT / 2
+    const y = PAD_Y + i * step + step / 2
     for (const run of lines[i]) {
       // Monaco emits &nbsp; for spaces so CSS doesn't collapse them.
       const text = run.text.replace(/ /g, ' ')
       ctx.fillStyle = run.style.color
-      ctx.font = `${run.style.italic ? 'italic ' : ''}${run.style.bold ? '600 ' : ''}${FONT}`
+      ctx.font = `${run.style.italic ? 'italic ' : ''}${run.style.bold ? '600 ' : ''}${font}`
       ctx.fillText(text, x, y)
       x += ctx.measureText(text).width
       if (x > width) break // the rest is clipped by the canvas anyway
@@ -153,6 +160,8 @@ export interface CardPaint {
   language: string
   width: number
   height: number
+  /** Size of the text in the editor. */
+  fontPx: number
   light: boolean
   metrics: boolean
   /** Changed lines to colour, if any. */
@@ -170,7 +179,7 @@ let cardCanvas: HTMLCanvasElement | null = null
  * Returns one shared canvas: upload it before painting the next card.
  */
 export async function paintCard(card: CardPaint): Promise<HTMLCanvasElement> {
-  const maxLines = Math.ceil((card.height - HEADER_HEIGHT) / LINE_HEIGHT)
+  const maxLines = Math.ceil((card.height - HEADER_HEIGHT) / lineHeight(card.fontPx))
   const source = firstLines(card.source, maxLines)
   const html = await monaco.editor.colorize(source, card.language, { tabSize: 2 })
   const lines = htmlToRuns(html, maxLines)
@@ -211,7 +220,7 @@ export async function paintCard(card: CardPaint): Promise<HTMLCanvasElement> {
 
   ctx.translate(0, HEADER_HEIGHT)
   if (card.hunks) drawChanges(ctx, card.hunks, card, countLines(card.source), green, red)
-  drawRuns(ctx, lines, card.width, card.height - HEADER_HEIGHT)
+  drawRuns(ctx, lines, card.width, card.height - HEADER_HEIGHT, card.fontPx)
   return cardCanvas
 }
 
@@ -226,14 +235,15 @@ function drawChanges(
 ): void {
   const { width } = card
   const height = card.height - HEADER_HEIGHT
+  const step = lineHeight(card.fontPx)
   for (const { start, added, removed } of hunks) {
-    const y = PAD_Y + (start - 1) * LINE_HEIGHT
+    const y = PAD_Y + (start - 1) * step
     ctx.fillStyle = added > 0 ? green : red
     if (y < height) {
       ctx.globalAlpha = added > 0 ? 0.18 : 0.8
-      ctx.fillRect(0, added > 0 ? y : y - 1, width, added > 0 ? Math.min(added * LINE_HEIGHT, height - y) : 2)
+      ctx.fillRect(0, added > 0 ? y : y - 1, width, added > 0 ? Math.min(added * step, height - y) : 2)
       ctx.globalAlpha = 1
-      if (added > 0) ctx.fillRect(0, y, 3, Math.min(added * LINE_HEIGHT, height - y))
+      if (added > 0) ctx.fillRect(0, y, 3, Math.min(added * step, height - y))
       if (added > 0 && removed.length > 0) {
         ctx.fillStyle = red
         ctx.fillRect(0, y - 1, 3, 4)
@@ -278,8 +288,9 @@ export function peekPreviewSnapshot(
   model: monaco.editor.ITextModel,
   width: number,
   height: number,
+  fontPx: number,
 ): HTMLCanvasElement | null {
-  const hit = snapshots.get(snapshotKey(path, model.getVersionId(), width, height))
+  const hit = snapshots.get(snapshotKey(path, model.getVersionId(), width, height, fontPx))
   return hit?.canvas ?? null
 }
 
@@ -293,8 +304,9 @@ export function getPreviewSnapshot(
   model: monaco.editor.ITextModel,
   width: number,
   height: number,
+  fontPx: number,
 ): Promise<HTMLCanvasElement> {
-  const key = snapshotKey(path, model.getVersionId(), width, height)
+  const key = snapshotKey(path, model.getVersionId(), width, height, fontPx)
   const hit = snapshots.get(key)
   if (hit) return Promise.resolve(hit.canvas)
 
@@ -303,7 +315,7 @@ export function getPreviewSnapshot(
 
   const requestEpoch = epoch
   let request: Promise<HTMLCanvasElement>
-  request = buildSnapshot(model, width, height)
+  request = buildSnapshot(model, width, height, fontPx)
     .then((canvas) => {
       if (requestEpoch === epoch) {
         snapshots.set(key, { canvas, width, height })

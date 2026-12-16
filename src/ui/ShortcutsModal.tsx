@@ -17,6 +17,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ['F', 'Fit view'],
   ['H', 'Hide the selected files (in the Explorer: the current row)'],
   ['A', 'Attach the selected file to the screen (in the Explorer: attach or return the current file)'],
+  ['F2 / Delete', 'In the Explorer: rename the current row, or move it to the trash'],
   ['Shift + H', 'Show all hidden files'],
   ['Right-click', 'Menu for a file, folder, editor or panel'],
   ['Space + drag, or middle button', 'Move the canvas, also over files'],

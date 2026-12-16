@@ -8,10 +8,11 @@ import type { Panel } from '../panels/panels'
 import { runCommand } from '../plugins/host'
 import { commandsFor } from '../plugins/plugins'
 import { usePreview } from '../preview/preview'
-import { openPreviewDevTools } from '../preview/PreviewWindow'
+import { openPreviewDevTools, type PageClick } from '../preview/PreviewWindow'
 import { terminalView } from '../terminal/terminals'
 import { isOnDisk, saveFile } from '../workspace'
 import type { Target } from '../canvas/visibility'
+import type { Entry } from '../workspace'
 import type { AppAction } from './actions'
 import type { ContextMenuGroups, ContextMenuItem } from './ContextMenu'
 import type { ExplorerFile } from './Explorer'
@@ -33,6 +34,12 @@ export interface BoardOps {
   /** Compare a changed file with how it was. */
   review: (path: string) => void
   run: (action: AppAction) => void
+  /** Making, renaming and deleting; null on the sample board. */
+  disk: {
+    create: (kind: 'file' | 'folder', parent: string) => void
+    rename: (entry: Entry) => void
+    remove: (entries: Entry[]) => void
+  } | null
 }
 
 export type TextCommand = 'cut' | 'copy' | 'paste' | 'selectAll'
@@ -85,6 +92,18 @@ export function filesMenu(files: ExplorerFile[], ops: BoardOps): ContextMenuGrou
   ]
 }
 
+function fontItem(files: ExplorerFile[]): ContextMenuItem {
+  const { fontSize, fontSizes, setFontSizes } = useApp.getState()
+  const paths = files.map((f) => f.path)
+  return item('Font size', () => setFontSizes(paths, null), {
+    slider: {
+      value: fontSizes[paths[0]] ?? fontSize,
+      onChange: (size) => setFontSizes(paths, size),
+      reset: paths.some((path) => path in fontSizes) ? 'default' : null,
+    },
+  })
+}
+
 function attachedItems(file: ExplorerFile, ops: BoardOps): ContextMenuItem[] {
   const side = ops.attached.get(file.id)
   return [
@@ -102,6 +121,7 @@ function fileItems(files: ExplorerFile[], ops: BoardOps): ContextMenuGroups {
   const { byPath, since } = useChanges.getState()
   const changed = files.map((f) => f.path).filter((path) => path in byPath)
   return [
+    [fontItem(files)],
     commandsFor(files.map((f) => f.name)).map((c) => item(c.title, () => runCommand(c.frame, c.id, files.map(relativePath)))),
     changed.length > 0
       ? [item('Review Changes', () => ops.review(changed[0])), ...(since === 'open' ? [item('Keep Changes', () => keepChanges(changed))] : []), item('Undo Changes…', () => void undoChanges(changed))]
@@ -120,6 +140,12 @@ function fileItems(files: ExplorerFile[], ops: BoardOps): ContextMenuGroups {
         ? [item(`Show in ${FILE_MANAGER}`, () => void window.canvas?.reveal({ path: file.path }))]
         : []),
     ],
+    ops.disk
+      ? [
+          ...(many ? [] : [item('Rename…', () => ops.disk!.rename({ path: file.path }), { shortcut: 'F2' })]),
+          item(many ? `Delete ${files.length} Files…` : 'Delete…', () => ops.disk!.remove(files.map(({ path }) => ({ path }))), { shortcut: 'Del' }),
+        ]
+      : [],
   ]
 }
 
@@ -129,7 +155,20 @@ export function folderMenu(path: string, ops: BoardOps): ContextMenuGroups {
   const hidden = inside.filter((f) => ops.hidden.has(f.id)).length
   const [first] = inside
   const relative = withoutRoot(path)
+  const { disk } = ops
+  const create = disk
+    ? [item('New File…', () => disk.create('file', path)), item('New Folder…', () => disk.create('folder', path))]
+    : []
+  const change = disk && relative
+    ? [item('Rename…', () => disk.rename({ folder: path }), { shortcut: 'F2' }), item('Delete…', () => disk.remove([{ folder: path }]), { shortcut: 'Del' })]
+    : []
+  // Nothing on the canvas to act on.
+  if (!first) {
+    const open = disk ? [item(`Open in ${FILE_MANAGER}`, () => void window.canvas?.reveal({ folder: path }))] : []
+    return [create, open, change]
+  }
   return [
+    create,
     [
       item('Zoom to Folder', () => ops.focusFolder(path)),
       ...(hidden < inside.length
@@ -154,6 +193,7 @@ export function folderMenu(path: string, ops: BoardOps): ContextMenuGroups {
             : []),
         ]
       : [],
+    change,
   ]
 }
 
@@ -226,6 +266,26 @@ export function panelMenu(panel: Panel, ops: PanelOps): ContextMenuGroups {
       item(kind === 'terminal' ? 'Close Terminal' : `Hide ${panel.title}`, () => ops.close(id)),
       ...(kind === 'claude' && useClaude.getState().status === 'running' ? [item('Start Over', stopClaude)] : []),
     ],
+  ]
+}
+
+/** For the page in the web preview, at the place of the click. */
+export function pageMenu({ view, params }: PageClick): ContextMenuGroups {
+  const { linkURL, selectionText, isEditable, x, y } = params
+  const isWeb = /^https?:/i.test(linkURL)
+  return [
+    isWeb ? [item('Open Link in Browser', () => window.canvas?.openOutside(linkURL)), item('Copy Link', () => copyText(linkURL))] : [],
+    isEditable
+      ? [item('Cut', () => view.cut()), item('Copy', () => view.copy()), item('Paste', () => view.paste()), item('Select All', () => view.selectAll())]
+      : selectionText
+        ? [item('Copy', () => view.copy())]
+        : [],
+    [
+      item('Back', () => view.goBack(), { disabled: !view.canGoBack() }),
+      item('Forward', () => view.goForward(), { disabled: !view.canGoForward() }),
+      item('Reload', () => view.reload(), { shortcut: 'Ctrl+R' }),
+    ],
+    [item('Inspect Here in DevTools', () => view.inspectElement(x, y))],
   ]
 }
 

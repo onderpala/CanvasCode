@@ -14,12 +14,26 @@ interface Webview extends HTMLElement {
   canGoForward: () => boolean
   executeJavaScript: (code: string) => Promise<unknown>
   openDevTools: () => void
+  inspectElement: (x: number, y: number) => void
+  cut: () => void
+  copy: () => void
+  paste: () => void
+  selectAll: () => void
+}
+
+/** A right-click in the page, which Electron reports instead of showing a menu. */
+export interface PageClick {
+  view: Webview
+  /** x and y are in this window, not in the page, also when the page is zoomed along with the canvas. */
+  params: { x: number; y: number; linkURL: string; selectionText: string; isEditable: boolean }
 }
 
 const shortUrl = (url: string) => url.replace(/^https?:\/\//, '').replace(/\/$/, '')
 
 /** A web page next to the code, usually from a dev server on this computer. */
-export function PreviewWindow({ claudeOn }: { claudeOn: boolean }) {
+export function PreviewWindow({ claudeOn, onMenu }: { claudeOn: boolean; onMenu: (x: number, y: number, click: PageClick) => void }) {
+  const onMenuRef = useRef(onMenu)
+  onMenuRef.current = onMenu
   const viewRef = useRef<Webview | null>(null)
   const ready = useRef(false)
   const url = usePreview((s) => s.url)
@@ -67,6 +81,10 @@ export function PreviewWindow({ claudeOn }: { claudeOn: boolean }) {
             ? 'Nothing answers at this address. Is the server running?'
             : `The page did not load: ${String(event.errorDescription)}`,
         )
+      }),
+      on('context-menu', (event) => {
+        const params = event.params as PageClick['params']
+        onMenuRef.current(params.x, params.y, { view, params })
       }),
       on('render-process-gone', () => setProblem('The page has crashed.')),
     ]

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { HitTestReport } from './canvas/hitTest'
+import { storedSize, storeSize, toPx } from './canvas/fontSize'
 import { storedPlugins, storePlugins } from './plugins/registry'
 
 /**
@@ -55,7 +56,10 @@ interface AppState {
   liveThreshold: number
   /** Zoom at or above which a node renders colorised static HTML. */
   previewThreshold: number
-  baseFontSize: number
+  /** Text size of files without one of their own, from 0 to 100; see `fontSize.ts`. */
+  fontSize: number
+  /** Files with a size of their own, by path. */
+  fontSizes: Readonly<Record<string, number>>
   showStats: boolean
 
   theme: Theme
@@ -90,6 +94,9 @@ interface AppState {
   setPoolMax: (n: number) => void
   setLiveThreshold: (n: number) => void
   setPreviewThreshold: (n: number) => void
+  setFontSize: (size: number) => void
+  /** For these files; null to go with the others again. */
+  setFontSizes: (paths: string[], size: number | null) => void
   toggleStats: () => void
   toggleTheme: () => void
   toggleExplorer: () => void
@@ -110,7 +117,8 @@ export const useApp = create<AppState>((set) => ({
   poolMax: 6,
   liveThreshold: 0.6,
   previewThreshold: 0.25,
-  baseFontSize: 12,
+  fontSize: storedSize(),
+  fontSizes: {},
   showStats: false,
 
   theme: readStoredTheme(),
@@ -144,6 +152,19 @@ export const useApp = create<AppState>((set) => ({
   setPoolMax: (poolMax) => set({ poolMax }),
   setLiveThreshold: (liveThreshold) => set({ liveThreshold }),
   setPreviewThreshold: (previewThreshold) => set({ previewThreshold }),
+  setFontSize: (fontSize) => {
+    storeSize(fontSize)
+    set({ fontSize })
+  },
+  setFontSizes: (paths, size) =>
+    set((s) => {
+      const fontSizes = { ...s.fontSizes }
+      for (const path of paths) {
+        if (size === null) delete fontSizes[path]
+        else fontSizes[path] = size
+      }
+      return { fontSizes }
+    }),
   toggleStats: () => set((s) => ({ showStats: !s.showStats })),
   toggleTheme: () =>
     set((s) => {
@@ -182,6 +203,9 @@ export const useApp = create<AppState>((set) => ({
 
 /** Whether the WebGL scene, rather than the DOM, is drawing the board. */
 export const selectGpu = (s: AppState) => s.gpuReady && !!s.plugins['gpu-canvas']
+
+/** Text size of a file in pixels, at 100% zoom. */
+export const selectFontPx = (path: string) => (s: AppState) => toPx(s.fontSizes[path] ?? s.fontSize)
 
 /** Selector helper — a node re-renders only when *its own* tier changes. */
 export const selectTier = (id: string) => (s: AppState) => s.tierById[id] ?? 'block'

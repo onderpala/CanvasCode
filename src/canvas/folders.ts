@@ -57,11 +57,11 @@ function headerHeight(contentHeight: number): number {
   return Math.round(Math.min(220, Math.max(96, contentHeight * 0.07)))
 }
 
-export function buildTree<T extends { folder: string }>(items: T[]): FolderTree<T> {
+export function buildTree<T extends { folder: string }>(items: T[], emptyFolders: readonly string[] = []): FolderTree<T> {
   const root: FolderTree<T> = { path: '', label: '', files: [], children: [] }
-  for (const item of items) {
+  const folderAt = (folder: string) => {
     let at = root
-    for (const name of item.folder.split('/').filter(Boolean)) {
+    for (const name of folder.split('/').filter(Boolean)) {
       const path = at.path ? `${at.path}/${name}` : name
       let next = at.children.find((c) => c.path === path)
       if (!next) {
@@ -70,8 +70,10 @@ export function buildTree<T extends { folder: string }>(items: T[]): FolderTree<
       }
       at = next
     }
-    at.files.push(item)
+    return at
   }
+  for (const item of items) folderAt(item.folder).files.push(item)
+  for (const folder of emptyFolders) folderAt(folder)
   return collapse(root)
 }
 
@@ -203,7 +205,7 @@ function packRows(blocks: Block[], maxWidth: number, gap: number): Block {
  * Colour of every folder. Worked out from all files, hidden ones too, so hiding
  * one folder does not recolour the others.
  */
-export function folderHues(items: Array<{ folder: string }>): ReadonlyMap<string, number | null> {
+export function folderHues(items: Array<{ folder: string }>, emptyFolders: readonly string[] = []): ReadonlyMap<string, number | null> {
   const hues = new Map<string, number | null>()
   const visit = (tree: FolderTree<unknown>, hue: number | null) => {
     hues.set(tree.path, hue)
@@ -211,7 +213,7 @@ export function folderHues(items: Array<{ folder: string }>): ReadonlyMap<string
     // repo whose code all sits under `src` would be one single colour.
     tree.children.forEach((child, i) => visit(child, hue ?? (tree.children.length > 1 ? i : null)))
   }
-  visit(buildTree(items), null)
+  visit(buildTree(items, emptyFolders), null)
   return hues
 }
 

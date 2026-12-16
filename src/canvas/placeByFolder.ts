@@ -40,6 +40,52 @@ export function placeByFolder(files: Array<{ id: string; data: FileNodeData }>):
   }))
 }
 
+/**
+ * Put cards back where they were left. `cards` has x, y, width and height, by
+ * what `pathOf` gives. Files that came since get a free spot near their folder.
+ * Returns the cards without a place: hidden ones that never had one.
+ */
+export function placeAsLeft(
+  nodes: FileNodeType[],
+  cards: Readonly<Record<string, readonly [number | null, number | null, number, number]>>,
+  pathOf: (node: FileNodeType) => string,
+  isHidden: (node: FileNodeType) => boolean,
+): Set<string> {
+  const unplaced = new Set<string>()
+  const settled: Array<FolderItem & Rect> = []
+  const fresh: FileNodeType[] = []
+  for (const node of nodes) {
+    const [x, y, width, height] = cards[pathOf(node)] ?? []
+    if (width !== undefined && height !== undefined) {
+      node.data = { ...node.data, width, height }
+      node.initialWidth = width
+      node.initialHeight = height
+    }
+    if (typeof x === 'number' && typeof y === 'number') {
+      node.position = { x, y }
+      if (!isHidden(node)) settled.push(toItem(node))
+    } else if (isHidden(node)) unplaced.add(node.id)
+    else fresh.push(node)
+  }
+  if (fresh.length > MAX_SINGLE_SPOTS) {
+    // Together, below the rest.
+    const positions = layoutNodes(fresh)
+    const left = Math.min(...settled.map((r) => r.x))
+    const bottom = Math.max(...settled.map((r) => r.y + r.height))
+    const below = settled.length > 0 ? { x: left, y: bottom + 400 } : { x: 0, y: 0 }
+    for (const node of fresh) {
+      const at = positions.get(node.id)!
+      node.position = { x: at.x + below.x, y: at.y + below.y }
+    }
+    return unplaced
+  }
+  for (const node of fresh) {
+    node.position = findFreeSpot(node.data.folder, node.data, settled)
+    settled.push(toItem(node))
+  }
+  return unplaced
+}
+
 /** Fresh positions for nodes already on the board, keeping their sizes. */
 export const layoutNodes = (nodes: FileNodeType[]): Positions =>
   layoutByFolder([...nodes].sort((a, b) => byPath(a.data, b.data)).map(toItem))

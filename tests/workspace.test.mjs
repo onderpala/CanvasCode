@@ -114,3 +114,77 @@ test('a renamed directory moves its files', async (t) => {
   for (let i = 0; i < 50 && !(board.size === 1 && board.has(expected)); i++) await wait(100)
   assert.deepEqual([...board], [expected])
 })
+
+test('making, renaming and deleting, without the watcher taking it for a change', async (t) => {
+  const root = path.join(temp, 'disk')
+  fs.mkdirSync(path.join(root, 'src/deep'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'a.ts'), 'a')
+  fs.writeFileSync(path.join(root, 'src/deep/b.ts'), 'b')
+  const events = []
+  const { workspace } = await Workspace.open(root, (changes) => events.push(changes))
+  t.after(() => workspace.close())
+  const full = (file) => path.join(root, file)
+
+  assert.equal(await workspace.newFolder('disk/src', 'new one'), 'disk/src/new one')
+  const file = await workspace.newFile('disk/src/new one', 'x.ts')
+  assert.deepEqual([file.folder, file.name, file.content, workspace.canWrite(full('src/new one/x.ts'))], ['disk/src/new one', 'x.ts', '', true])
+  const { files, folder } = await workspace.rename({ folder: 'disk/src' }, 'lib')
+  assert.deepEqual(folder, { from: 'disk/src', to: 'disk/lib' })
+  assert.deepEqual(files.map((f) => [f.from, f.file.path, f.file.folder]).sort(), [
+    [full('src/deep/b.ts'), full('lib/deep/b.ts'), 'disk/lib/deep'], [full('src/new one/x.ts'), full('lib/new one/x.ts'), 'disk/lib/new one'],
+  ])
+  assert.equal((await workspace.rename({ path: full('a.ts') }, 'A.ts')).files[0].file.name, 'A.ts')
+  assert.ok(fs.readdirSync(root).includes('A.ts'))
+  await wait(500)
+  assert.deepEqual(events, [])
+
+  for (const [entry, name] of [
+    [{ path: full('A.ts') }, 'lib'], [{ path: full('A.ts') }, '../x.ts'], [{ path: full('A.ts') }, 'x.exe'], [{ path: full('A.ts') }, '.x.ts'],
+    [{ path: full('nope.ts') }, 'x.ts'], [{ folder: 'disk' }, 'x'], [{ folder: 'disk/../..' }, 'x'], [{ folder: 'other/lib' }, 'x'], [{ path: '/etc/passwd' }, 'x.ts'],
+  ]) await assert.rejects(workspace.rename(entry, name), undefined, JSON.stringify([entry, name]))
+  await assert.rejects(workspace.newFile('disk', 'A.ts'), /already/)
+  await assert.rejects(workspace.newFolder('disk', 'node_modules'))
+
+  // Still watched under the new name.
+  fs.writeFileSync(full('lib/deep/b.ts'), 'changed')
+  for (let i = 0; i < 30 && events.length === 0; i++) await wait(100)
+  assert.equal(events[0]?.changed[0]?.path, full('lib/deep/b.ts'))
+  events.length = 0
+
+  fs.rmSync(full('lib/new one/x.ts'))
+  const gone = await workspace.forget(full('lib/new one/x.ts'))
+  assert.deepEqual([gone.removed, gone.emptied], [[full('lib/new one/x.ts')], 'disk/lib/new one'])
+  await wait(300)
+  assert.deepEqual(events, [])
+  fs.rmdirSync(full('lib/new one'))
+  for (let i = 0; i < 30 && events.length === 0; i++) await wait(100)
+  assert.deepEqual(events[0]?.removedFolders, ['disk/lib/new one'])
+})
+
+test('how the canvas was left is kept in the folder, and never through a link', async () => {
+  const root = path.join(temp, 'kept')
+  fs.mkdirSync(path.join(root, 'empty/inner'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'a.ts'), 'a')
+  const first = await Workspace.open(root, () => {})
+  assert.equal(first.opened.session, null)
+  assert.ok(!fs.existsSync(path.join(root, '.canvascode')))
+  const text = JSON.stringify({ folders: ['empty/inner', 'gone', '../kept', 'a.ts', 5] })
+  first.workspace.saveSession(text)
+  first.workspace.close()
+  assert.equal(fs.readFileSync(path.join(root, '.canvascode/.gitignore'), 'utf8'), '*\n')
+  const second = await Workspace.open(root, () => {})
+  assert.deepEqual([second.opened.session, second.opened.emptyFolders], [text, ['kept/empty/inner']])
+  second.workspace.close()
+
+  if (process.platform === 'win32') return
+  const outside = path.join(temp, 'outside')
+  fs.mkdirSync(outside)
+  fs.rmSync(path.join(root, '.canvascode'), { recursive: true })
+  fs.symlinkSync(outside, path.join(root, '.canvascode'))
+  fs.writeFileSync(path.join(outside, 'canvas.json'), '{}')
+  const third = await Workspace.open(root, () => {})
+  assert.equal(third.opened.session, null)
+  third.workspace.saveSession('x')
+  third.workspace.close()
+  assert.equal(fs.readFileSync(path.join(outside, 'canvas.json'), 'utf8'), '{}')
+})

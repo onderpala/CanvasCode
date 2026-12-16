@@ -46,6 +46,11 @@ export function withHidden(rules: HideRules, targets: Target[], hidden: boolean)
   return next
 }
 
+/** The same rules after a folder ('a/b/') or file ('a/b/c.ts') got another name. */
+export function movedRules(rules: HideRules, from: string, to: string): HideRules {
+  return new Map([...rules].map(([key, hidden]) => [key === from || (from.endsWith('/') && key.startsWith(from)) ? to + key.slice(from.length) : key, hidden]))
+}
+
 /** Hide everything except `targets`. */
 export function onlyShowing(targets: Target[]): HideRules {
   const roots = targets.map((t): Target => {

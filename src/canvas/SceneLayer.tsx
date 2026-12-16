@@ -20,7 +20,7 @@ import { NEUTRAL_ACCENT, type FileNodeData, type FileNodeType } from './FileNode
 import { useChanges } from '../changes/changes'
 import { changedHunks, highlightsOn } from '../changes/highlights'
 import { useClaude } from '../claude/session'
-import { useApp } from '../store'
+import { selectFontPx, useApp } from '../store'
 
 interface SceneLayerProps {
   regions: FolderRegion[]
@@ -267,6 +267,7 @@ export function SceneLayer({ regions }: SceneLayerProps) {
           language: data.language,
           width: data.width,
           height: data.height,
+          fontPx: selectFontPx(data.path)(app),
           light: app.theme === 'light',
           metrics: !!app.plugins['line-metrics'],
           hunks: changedHunks(data.path, source),
@@ -400,6 +401,9 @@ export function SceneLayer({ regions }: SceneLayerProps) {
         const changed = (id: string) => s.plugins[id] !== prev.plugins[id]
         if (changed('line-metrics') || changed('change-highlights')) repaintAll()
         invalidateScene()
+      }
+      if (s.fontSize !== prev.fontSize || s.fontSizes !== prev.fontSizes) {
+        repaintFiles((path) => selectFontPx(path)(s) !== selectFontPx(path)(prev))
       }
       if (s.unsaved !== prev.unsaved) {
         repaintFiles((path) => path in s.unsaved !== path in prev.unsaved)

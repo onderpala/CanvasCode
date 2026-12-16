@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useApp } from '../store'
 
 export interface ContextMenuItem {
   label: string
@@ -6,6 +7,8 @@ export interface ContextMenuItem {
   shortcut?: string
   checked?: boolean
   disabled?: boolean
+  /** A value from 0 to 100 to set right here; `run` then puts back the usual one. */
+  slider?: { value: number; onChange: (value: number) => void; reset: string | null }
 }
 
 /** Groups of items, with a line between them. */
@@ -30,9 +33,11 @@ export function ContextMenu({ x, y, groups, onClose }: ContextMenuState & { onCl
     const { width, height } = menu.getBoundingClientRect()
     // Open towards the side with room, never past the window's edge.
     const left = x + width + MARGIN > window.innerWidth ? x - width : x
-    const top = y + height + MARGIN > window.innerHeight ? y - height : y
+    const lowest = window.innerHeight - height - MARGIN
+    // No room above either: only as far up as it takes.
+    const top = y <= lowest ? y : y - height >= MARGIN ? y - height : lowest
     menu.style.left = `${Math.max(MARGIN, left)}px`
-    menu.style.top = `${Math.max(MARGIN, Math.min(top, window.innerHeight - height - MARGIN))}px`
+    menu.style.top = `${Math.max(MARGIN, top)}px`
     if (!menu.contains(document.activeElement)) before.current = document.activeElement
     menu.focus({ preventScroll: true })
   }, [x, y, groups])
@@ -60,7 +65,7 @@ export function ContextMenu({ x, y, groups, onClose }: ContextMenuState & { onCl
 
   const onKeyDown = (e: KeyboardEvent) => {
     e.stopPropagation()
-    const items = [...ref.current!.querySelectorAll<HTMLElement>('button:not(:disabled)')]
+    const items = [...ref.current!.querySelectorAll<HTMLElement>('button:not(:disabled), input')]
     const at = items.indexOf(document.activeElement as HTMLElement)
     switch (e.key) {
       case 'ArrowDown':
@@ -102,7 +107,7 @@ export function ContextMenu({ x, y, groups, onClose }: ContextMenuState & { onCl
       {groups.filter((g) => g.length > 0).map((group, i) => (
         <Fragment key={i}>
           {i > 0 && <div className="menubar__sep" role="separator" />}
-          {group.map((item) => (
+          {group.map((item) => item.slider ? <SliderItem key={item.label} label={item.label} run={item.run} {...item.slider} /> : (
             <button
               key={item.label}
               type="button"
@@ -127,6 +132,43 @@ export function ContextMenu({ x, y, groups, onClose }: ContextMenuState & { onCl
           ))}
         </Fragment>
       ))}
+    </div>
+  )
+}
+
+function SliderItem({ label, value, onChange, reset, run }: { label: string; run: () => void } & NonNullable<ContextMenuItem['slider']>) {
+  const [now, setNow] = useState(value)
+  const [usual, setUsual] = useState(reset === null)
+  return (
+    <div className="menubar__slider context-menu__slider">
+      <label>
+        <span>{label}</span>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={now}
+          onChange={(e) => {
+            const next = Number(e.target.value)
+            setNow(next)
+            setUsual(false)
+            onChange(next)
+          }}
+        />
+        <output>{now}</output>
+      </label>
+      <button
+        type="button"
+        disabled={usual}
+        title="Use the default size"
+        onClick={() => {
+          run()
+          setNow(useApp.getState().fontSize)
+          setUsual(true)
+        }}
+      >
+        Default
+      </button>
     </div>
   )
 }

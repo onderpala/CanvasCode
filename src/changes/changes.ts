@@ -116,6 +116,20 @@ export function recordDiskChanges({ changed, removed }: WorkspaceChanges): void 
   publish()
 }
 
+/** Files got another name in the app, which is no change to settle. */
+export function moveChanges(moved: Array<{ from: string; file: LoadedFile }>): void {
+  const next = { ...sinceOpen }
+  for (const { from, file } of moved) {
+    const change = next[from]
+    delete next[from]
+    disk.delete(from)
+    disk.set(file.path, file)
+    if (change) put(next, file, change.before, false)
+  }
+  sinceOpen = next
+  publish()
+}
+
 /** The user's own save is no change to settle, but can add to one. */
 export function recordSave(path: string, content: string, mtimeMs: number): void {
   const known = disk.get(path) ?? deleted.get(path)

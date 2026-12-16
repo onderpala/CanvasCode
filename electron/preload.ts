@@ -26,6 +26,17 @@ contextBridge.exposeInMainWorld('canvas', {
   },
   restoreFiles: (changes: Array<{ path: string; content: string | null; mtimeMs: number | null }>) =>
     ipcRenderer.invoke('workspace:restore', changes),
+  /** Keep how the canvas is, in the opened folder. `wait` until it is done when the page is about to go. */
+  saveSession: (root: string, text: string, wait: boolean): void => {
+    if (wait) ipcRenderer.sendSync('workspace:session', root, text)
+    else ipcRenderer.send('workspace:session', root, text)
+  },
+  files: {
+    newFolder: (parent: string, name: string) => ipcRenderer.invoke('files:new-folder', parent, name),
+    newFile: (parent: string, name: string) => ipcRenderer.invoke('files:new-file', parent, name),
+    rename: (entry: { path: string } | { folder: string }, name: string) => ipcRenderer.invoke('files:rename', entry, name),
+    delete: (entries: Array<{ path: string } | { folder: string }>) => ipcRenderer.invoke('files:delete', entries),
+  },
   git: {
     status: () => ipcRenderer.invoke('git:status'),
     /** Text of files in the last commit. */

@@ -9,7 +9,7 @@ import { GitHub } from './github'
 import { Plugins } from './plugins'
 import { guardPreview } from './preview'
 import { homeFolder, ShellSession } from './shell'
-import { MAX_FILES, Workspace, type LoadedFile, type OpenedFolder } from './workspace'
+import { MAX_FILES, Workspace, type Entry, type LoadedFile, type OpenedFolder } from './workspace'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 leaveAppImage(process.env)
@@ -140,6 +140,16 @@ ipcMain.handle('workspace:close', async (event): Promise<boolean> => {
   return true
 })
 
+/** From the page, as it can be the last thing before the window closes. */
+ipcMain.on('workspace:session', (event, root: string, text: string) => {
+  try {
+    if (workspace?.root === root) workspace.saveSession(String(text))
+  } catch {
+    // A folder that cannot be written to. The canvas works without.
+  }
+  event.returnValue = null
+})
+
 type SaveResult =
   | { status: 'saved'; mtimeMs: number }
   | { status: 'reloaded'; file: LoadedFile }
@@ -265,6 +275,46 @@ function answer<A extends unknown[], T>(channel: string, action: (event: Electro
     }
   })
 }
+
+function needWorkspace(): Workspace {
+  if (!workspace) throw new Error('Open a folder first.')
+  return workspace
+}
+
+answer('files:new-folder', (_event, parent: string, name: string) => needWorkspace().newFolder(String(parent), String(name)))
+answer('files:new-file', (_event, parent: string, name: string) => needWorkspace().newFile(String(parent), String(name)))
+answer('files:rename', (_event, entry: Entry, name: string) => needWorkspace().rename(entry, String(name)))
+/** Null when the user cancels. */
+answer('files:delete', async (event, entries: Entry[]) => {
+  const target = needWorkspace()
+  const paths = await Promise.all(entries.map((entry) => target.locate(entry)))
+  if (paths.length === 0 || paths.includes(target.root)) throw new Error('The opened folder cannot be deleted here.')
+  const lost = board.unsaved.filter((file) => paths.some((full) => file === full || file.startsWith(full + path.sep))).length
+  const isFolder = 'folder' in entries[0]
+  const { response } = await dialog.showMessageBox(senderWindow(event), {
+    type: 'warning',
+    message: paths.length === 1 ? `Delete “${path.basename(paths[0])}”?` : `Delete ${paths.length} files?`,
+    detail:
+      (paths.length > 1 ? 'They move to the trash.' : isFolder ? 'The folder moves to the trash with everything in it.' : 'It moves to the trash.') +
+      (lost > 0 ? ` ${files(lost)} unsaved changes, which will be lost.` : ''),
+    buttons: ['Delete', 'Cancel'],
+    defaultId: 0,
+    cancelId: 1,
+  })
+  if (response === 1) return null
+  const done: Array<Awaited<ReturnType<Workspace['forget']>>> = []
+  let problem: string | null = null
+  for (const full of paths) {
+    try {
+      await shell.trashItem(full)
+      done.push(await target.forget(full))
+    } catch (error) {
+      problem = `“${path.basename(full)}” could not be deleted: ${error instanceof Error ? error.message : error}`
+      break
+    }
+  }
+  return { done, problem }
+})
 
 answer('git:status', async (): Promise<GitStatus | null> => {
   const status = (await (await openRepository())?.status()) ?? null

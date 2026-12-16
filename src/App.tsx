@@ -26,7 +26,7 @@ import { LodController } from './canvas/LodController'
 import { OverlayLayer } from './canvas/OverlayLayer'
 import { Stats } from './ui/Stats'
 import { AppMenuBar } from './ui/AppMenuBar'
-import { Explorer, type ExplorerFile } from './ui/Explorer'
+import { Explorer, type ExplorerFile, type NameEdit } from './ui/Explorer'
 import { PluginsPanel, type PluginActions } from './ui/PluginsPanel'
 import { ShortcutsModal } from './ui/ShortcutsModal'
 import type { AppAction } from './ui/actions'
@@ -36,6 +36,7 @@ import {
   dockItems,
   filesMenu,
   folderMenu,
+  pageMenu,
   panelMenu,
   panelsMenu,
   reviewMenu,
@@ -45,16 +46,23 @@ import {
 } from './ui/contextMenus'
 import { generateNodes } from './sample/generate'
 import { selectGpu, useApp } from './store'
+import { readSession, tidyNumber, withoutView, writeSession, type CanvasSession } from './canvas/session'
+import { toPx } from './canvas/fontSize'
 import { editorPool } from './canvas/editorPool'
 import { peekModel, disposeUnreferenced, isModified, pathOfModel, resetModels } from './canvas/models'
 import {
   acceptFromDisk,
+  acceptMoves,
   describeFolder,
+  dropEdits,
   isOnDisk,
   saveAll,
   saveFile,
   trackFolder,
+  type Entry,
+  type FilesBridge,
   type LoadedFile,
+  type Moved,
   type OpenedFolder,
   type SaveResult,
   type WorkspaceChanges,
@@ -66,7 +74,7 @@ import { applyMonacoTheme } from './monaco/theme'
 import { FileWindow, windowOwner } from './screen/FileWindow'
 import { maxDock, ScreenLayer, type ScreenWindow } from './screen/ScreenLayer'
 import { firstPlacement, floatAt, type Placement, type Side } from './screen/placement'
-import { firstNewLine, recordDiskChanges } from './changes/changes'
+import { absorbChanges, firstNewLine, recordDiskChanges } from './changes/changes'
 import { startHighlights } from './changes/highlights'
 import { REVIEW_WINDOW, ReviewWindow } from './changes/ReviewWindow'
 import { ClaudeStatus, ClaudeWindow } from './claude/ClaudeWindow'
@@ -84,7 +92,7 @@ import { endTerminal, terminalView } from './terminal/terminals'
 import { ServerButton, TerminalWindow } from './terminal/TerminalWindow'
 import { findSuggestions, ignoredPaths, openProject, remember, useIgnore } from './ignore/ignore'
 import { IgnoreDialog } from './ignore/IgnoreDialog'
-import { ignore, keep, learnHidden, learnShown, learnUsed } from './ignore/learn'
+import { ignore, keep, learnHidden, learnShown, learnUsed, moved as movedInMemory } from './ignore/learn'
 import { emit, noteEdit, runCommand, setPluginBoard } from './plugins/host'
 import { CreateDialog, InstallDialog } from './plugins/PluginDialogs'
 import { PluginFrame, PluginScripts } from './plugins/PluginFrame'
@@ -103,9 +111,9 @@ import { INITIAL_WIDTHS, storedWidths, storeWidths, type PanelWidths } from './u
 import { MiniMapCanvas } from './canvas/MiniMapCanvas'
 import { FolderRegions } from './canvas/FolderRegions'
 import { computeFolderRegions, FILE_GAP, findFreeSpot, folderHues, type FolderRegion } from './canvas/folders'
-import { hiddenIds, NO_RULES, onlyShowing, withHidden, type FileRef, type HideRules, type Target } from './canvas/visibility'
+import { hiddenIds, movedRules, NO_RULES, onlyShowing, withHidden, type FileRef, type HideRules, type Target } from './canvas/visibility'
 import { nodeAt, nodeHeight, nodeWidth, useBoard } from './canvas/board'
-import { byPath, layoutNodes, placeByFolder, placeReturning, toItem } from './canvas/placeByFolder'
+import { byPath, layoutNodes, placeAsLeft, placeByFolder, placeReturning, toItem } from './canvas/placeByFolder'
 import { SceneLayer } from './canvas/SceneLayer'
 import { GridBackground } from './canvas/GridBackground'
 import { scheduleCanvasWork } from './canvas/workQueue'
@@ -117,6 +125,8 @@ interface CanvasBridge {
   restoreFiles: (
     changes: Array<{ path: string; content: string | null; mtimeMs: number | null }>,
   ) => Promise<string | null | undefined>
+  saveSession: (root: string, text: string, wait: boolean) => void
+  files: FilesBridge
   git: GitBridge
   github: GitHubBridge
   claude: {
@@ -175,6 +185,9 @@ const PANEL_PLUGINS = { claude: 'claude-code', terminal: 'terminal', preview: 'w
 const FOLLOW_PAUSE_MS = 4000
 /** Longer than the move to a card, and the wait for its editor. */
 const REVEAL_DELAY_MS = 700
+/** The canvas is kept in its folder once nothing has changed for this long. */
+const SESSION_DELAY_MS = 700
+const SAVED_PANEL = /^(claude|preview|plugin:.+)$/
 const CHANGE_ACCENT = '#f0a23a'
 
 /** Files that are in the project but not on the canvas. */
@@ -214,7 +227,7 @@ const withSize = (node: FileNodeType, { width, height }: CardSize): FileNodeType
 })
 
 /** What to leave off a board from the start: ignored before, and clear cases if those need no question. */
-function ignoreRules(board: FileNodeType[]): HideRules {
+function ignoreRules(board: FileNodeType[], base: HideRules = NO_RULES, total = board.length): HideRules {
   const refs = board.map((node) => ({ ref: toRef(node), path: pathInside(toRef(node)), text: node.data.content }))
   const ignored = new Set(ignoredPaths())
   if (useIgnore.getState().memory.auto) {
@@ -224,7 +237,7 @@ function ignoreRules(board: FileNodeType[]): HideRules {
   }
   const targets = refs.filter(({ path }) => ignored.has(path)).map(({ ref }): Target => ({ kind: 'file', file: ref }))
   // An empty canvas would look broken.
-  return targets.length < board.length ? withHidden(NO_RULES, targets, true) : NO_RULES
+  return targets.length < total ? withHidden(base, targets, true) : base
 }
 
 /** The board after files were edited, added or deleted by another program. */
@@ -303,6 +316,9 @@ export default function App() {
   const [totalFiles, setTotalFiles] = useState(0)
   /** Name of the opened folder; null on the sample board. */
   const [folder, setFolder] = useState<string | null>(null)
+  /** Folders without files, which only the Explorer shows. */
+  const [emptyFolders, setEmptyFolders] = useState<readonly string[]>([])
+  const [nameEdit, setNameEdit] = useState<NameEdit | null>(null)
   const [gitWindow, setGitWindow] = useState({ open: false, placement: GIT_PLACEMENT, z: 0 })
 
   useLayoutEffect(() => {
@@ -390,7 +406,7 @@ export default function App() {
     [setEdges],
   )
 
-  const hues = useMemo(() => folderHues(explorerFiles), [explorerFiles])
+  const hues = useMemo(() => folderHues(explorerFiles, emptyFolders), [explorerFiles, emptyFolders])
   const regions = useMemo(() => computeFolderRegions(visible.map(toItem), hues), [visible, hues])
 
   /** Frame the whole board, folder outlines included (fitView only knows nodes). */
@@ -552,30 +568,153 @@ export default function App() {
     [applyRules, fitBoard, visibleNow],
   )
 
-  /** A new board, laid out without the files that `rules` hide. */
+  /** A new board, laid out without the files that `rules` hide, or as it was `left`. */
   const startBoard = useCallback(
-    (all: FileNodeType[], rules: HideRules = NO_RULES) => {
+    (all: FileNodeType[], rules: HideRules = NO_RULES, left: { session: CanvasSession; unplaced: Set<string> } | null = null) => {
       const gone = hiddenIds(rules, all.map(toRef))
       const board = all.filter((n) => !gone.has(n.id))
-      if (gone.size > 0) {
+      if (gone.size > 0 && !left) {
         const positions = layoutNodes(board)
         for (const node of board) node.position = positions.get(node.id) ?? node.position
       }
-      layoutRef.current = { positions: new Map(board.map((n) => [n.id, n.position])), unplaced: gone }
+      layoutRef.current = left
+        ? { positions: new Map(), unplaced: left.unplaced }
+        : { positions: new Map(board.map((n) => [n.id, n.position])), unplaced: gone }
       deletedRef.current = new Map()
       setReview((r) => ({ ...r, path: null }))
       // Git can run programs named in a repository, so it waits to be asked for.
       setGitWindow((g) => ({ ...g, open: false }))
       setRules(rules)
-      setAttached(NOTHING_ATTACHED)
-      setNodes(all)
-      setEdges([])
+      setNameEdit(null)
       beforeFitRef.current = new Map()
-      settlePanels(board)
-      fitBoard(board)
+      setNodes(all)
+      if (!left) {
+        setAttached(NOTHING_ATTACHED)
+        setEdges([])
+        settlePanels(board)
+        fitBoard(board)
+        return
+      }
+      const { session } = left
+      const ids = new Map(all.map((n) => [pathInside(toRef(n)), n.id]))
+      setAttached(session.attached.flatMap(({ file, placement }) => {
+        const id = ids.get(file)
+        return id ? [{ id, placement, z: ++front.current }] : []
+      }))
+      setEdges(session.links.flatMap(([from, to], i) => {
+        const [source, target] = [ids.get(from), ids.get(to)]
+        return source && target ? [{ id: `link-${i}`, source, target }] : []
+      }) as never[])
+      for (const [id, { open, ...panel }] of Object.entries(session.panels)) {
+        if (id === CLAUDE_PANEL || id === PREVIEW_PANEL) updatePanel(id, panel)
+        const plugin = usePlugins.getState().installed.find((p) => pluginPanel(p.id) === id)
+        if (plugin?.panel) updatePanel(needPluginPanel(plugin), { ...panel, open })
+      }
+      const { view } = session
+      if (view && flowRef.current) centreOn(flowRef.current, view.x, view.y, view.zoom, 0)
+      else fitBoard(board)
     },
     [setNodes, setEdges, fitBoard, settlePanels],
   )
+
+  // --- The canvas is kept in its folder, to open the same way next time --------
+  const sessionRef = useRef<{
+    root: string
+    name: string
+    exists: boolean
+    /** As last written. */
+    text: string | null
+    /** The canvas as it was opened, until something on it is changed. */
+    layout: string | null
+    /** Cards of files that were not there, such as those on another branch. */
+    absent: Array<[string, CanvasSession['cards'][string]]>
+  } | null>(null)
+  const sessionTimer = useRef<number | undefined>(undefined)
+  const edgesRef = useRef(edges)
+  edgesRef.current = edges
+  const emptyFoldersRef = useRef(emptyFolders)
+  emptyFoldersRef.current = emptyFolders
+
+  const takeSession = useCallback((): CanvasSession => {
+    const { name, absent } = sessionRef.current!
+    const paths = new Map(nodesRef.current.map((n) => [n.id, pathInside(toRef(n))]))
+    const { unplaced } = layoutRef.current
+    const session: CanvasSession = {
+      version: 1, view: null, cards: Object.fromEntries(absent), rules: {}, attached: [], fonts: {}, folders: [], links: [], panels: {},
+    }
+    const { fontSizes } = useApp.getState()
+    for (const node of nodesRef.current) {
+      const { path, width, height } = node.data
+      const key = paths.get(node.id)!
+      const lost = unplaced.has(node.id) && offRef.current.has(node.id)
+      session.cards[key] = [
+        lost ? null : tidyNumber(node.position.x), lost ? null : tidyNumber(node.position.y), Math.round(width), Math.round(height),
+      ]
+      if (path in fontSizes) session.fonts[key] = fontSizes[path]
+    }
+    for (const [key, hide] of rulesRef.current) session.rules[key.slice(name.length + 1)] = hide
+    for (const { id, placement } of [...attachedRef.current].sort((a, b) => a.z - b.z)) {
+      if (paths.has(id)) session.attached.push({ file: paths.get(id)!, placement })
+    }
+    session.folders = emptyFoldersRef.current.filter((f) => f !== name).map((f) => f.slice(name.length + 1))
+    session.links = (edgesRef.current as Array<{ source: string; target: string }>).flatMap(({ source, target }) =>
+      paths.has(source) && paths.has(target) ? [[paths.get(source)!, paths.get(target)!]] : [],
+    )
+    for (const { id, open, onCanvas, placed, rect, placement } of usePanels.getState().panels) {
+      if (SAVED_PANEL.test(id)) session.panels[id] = { open, onCanvas, placed: !!placed, rect, placement }
+    }
+    const inst = flowRef.current
+    const canvas = document.querySelector('.canvas-wrap')?.getBoundingClientRect()
+    if (inst && canvas) {
+      const { x, y, zoom } = inst.getViewport()
+      const clear = clearView()
+      session.view = {
+        x: tidyNumber((clear.x - canvas.x + clear.width / 2 - x) / zoom),
+        y: tidyNumber((clear.y - canvas.y + clear.height / 2 - y) / zoom),
+        zoom: Math.round(zoom * 1e6) / 1e6,
+      }
+    }
+    return session
+  }, [])
+
+  const keepSession = useCallback(
+    (wait: boolean) => {
+      window.clearTimeout(sessionTimer.current)
+      sessionTimer.current = undefined
+      const kept = sessionRef.current
+      if (!kept || !window.canvas) return
+      const session = takeSession()
+      // Looking at a folder leaves nothing behind in it; arranging its files does.
+      if (!kept.exists) {
+        const onScreen = Object.entries(session.panels).filter(([, p]) => p.onCanvas)
+        const layout = withoutView({ ...session, panels: Object.fromEntries(onScreen) })
+        kept.layout ??= layout
+        if (kept.layout === layout) return
+      }
+      const text = writeSession(session)
+      if (text === kept.text) return
+      kept.exists = true
+      kept.text = text
+      window.canvas.saveSession(kept.root, text, wait)
+    },
+    [takeSession],
+  )
+  const keepSoon = useCallback(() => {
+    if (!sessionRef.current) return
+    window.clearTimeout(sessionTimer.current)
+    sessionTimer.current = window.setTimeout(() => keepSession(false), SESSION_DELAY_MS)
+  }, [keepSession])
+  /** Before the folder goes away. */
+  const flushSession = useCallback(() => {
+    if (sessionTimer.current !== undefined) keepSession(true)
+  }, [keepSession])
+  useEffect(() => {
+    window.addEventListener('pagehide', flushSession)
+    return () => window.removeEventListener('pagehide', flushSession)
+  }, [flushSession])
+  const fontSizes = useApp((s) => s.fontSizes)
+  const allPanels = usePanels((s) => s.panels)
+  useEffect(keepSoon, [nodes, rules, attached, edges, emptyFolders, fontSizes, allPanels, keepSoon])
 
   const showFolder = useCallback(
     (opened: OpenedFolder) => {
@@ -595,7 +734,29 @@ export default function App() {
       setFolder(opened.name)
       const board = placeByFolder(opened.files.sort(byPath).map(fileItem))
       openProject(opened.root)
-      startBoard(board, useApp.getState().plugins['auto-ignore'] ? ignoreRules(board) : NO_RULES)
+      setEmptyFolders([opened.name, ...opened.emptyFolders])
+      const ignoring = !!useApp.getState().plugins['auto-ignore']
+      const session = readSession(opened.session)
+      const insideOf = (node: FileNodeType) => pathInside(toRef(node))
+      const known = new Set(board.map(insideOf))
+      const cards = session?.cards ?? {}
+      sessionRef.current = {
+        root: opened.root, name: opened.name, exists: session !== null, text: opened.session, layout: null,
+        absent: Object.entries(cards).filter(([path]) => !known.has(path)).slice(0, 2000),
+      }
+      useApp.setState({
+        fontSizes: Object.fromEntries(board.flatMap((n) => {
+          const size = session?.fonts[insideOf(n)]
+          return size === undefined ? [] : [[n.data.path, size]]
+        })),
+      })
+      if (session && board.some((n) => insideOf(n) in cards)) {
+        const left = new Map(Object.entries(session.rules).map(([key, hide]) => [`${opened.name}/${key}`, hide]))
+        const rules = ignoring ? ignoreRules(board.filter((n) => !(insideOf(n) in cards)), left, board.length) : left
+        const gone = hiddenIds(rules, board.map(toRef))
+        const unplaced = placeAsLeft(board, cards, insideOf, (n) => gone.has(n.id))
+        startBoard(board, rules, { session, unplaced })
+      } else startBoard(board, ignoring ? ignoreRules(board) : NO_RULES)
       setTotalFiles(opened.total)
       notify(describeFolder(opened))
     },
@@ -609,6 +770,7 @@ export default function App() {
       return
     }
     const { notify } = useApp.getState()
+    flushSession()
     try {
       const opened = await window.canvas.openFolder()
       if (!opened) return
@@ -616,9 +778,10 @@ export default function App() {
     } catch (error) {
       notify(`Could not open the folder: ${error instanceof Error ? error.message : error}`)
     }
-  }, [showFolder])
+  }, [showFolder, flushSession])
 
   const reset = useCallback(async () => {
+    flushSession()
     if (window.canvas && !(await window.canvas.closeFolder())) return
     resetModels()
     clearPreviewSnapshots()
@@ -628,15 +791,17 @@ export default function App() {
     resetGit()
     setFolder(null)
     openProject(null)
+    sessionRef.current = null
+    setEmptyFolders([])
+    useApp.setState({ fontSizes: {} })
     startBoard(placeByFolder(generateNodes().map(({ id, data }) => ({ id, data: { ...data, ...newCardSize(data.content) } }))))
     setTotalFiles(0)
     useApp.getState().notify(null)
-  }, [startBoard])
+  }, [startBoard, flushSession])
 
-  // Files edited, added or deleted by another program while the folder is open.
-  useEffect(
-    () =>
-      window.canvas?.onWorkspaceChanges((changes) => {
+  /** Files were edited, added or deleted on disk. */
+  const takeChanges = useCallback(
+    (changes: WorkspaceChanges) => {
         const { notify } = useApp.getState()
         // Show the spot that just changed, once the canvas has got there.
         const [first] = changes.changed
@@ -661,8 +826,95 @@ export default function App() {
         const before = new Set(nodesRef.current.map((n) => n.data.path))
         const added = changes.changed.filter((f) => !before.has(f.path)).length
         setTotalFiles((total) => total + added - (changes.removed.length - lost.length))
-      }),
+        const gone = changes.removedFolders ?? []
+        if (gone.length > 0) setEmptyFolders((folders) => folders.filter((f) => !gone.includes(f)))
+    },
     [setNodes],
+  )
+  // By another program, while the folder is open.
+  useEffect(() => window.canvas?.onWorkspaceChanges(takeChanges), [takeChanges])
+
+  // --- Making, renaming and deleting files in the Explorer --------------------
+  const startNaming = useCallback((edit: NameEdit | null) => {
+    if (edit && !useApp.getState().explorerOpen) useApp.getState().toggleExplorer()
+    setNameEdit(edit)
+  }, [])
+
+  /** Everything that goes by the name of a file or folder follows it. */
+  const applyMoves = useCallback(
+    ({ files, folder }: Moved) => {
+      if (files.length === 0 && !folder) return
+      const byOld = new Map(files.map(({ from, file }) => [from, file]))
+      const nameOf = ({ folder, name }: { folder: string; name: string }) => `${folder}/${name}`
+      const first = nodesRef.current.find((n) => byOld.has(n.data.path))
+      const names = folder
+        ? { from: `${folder.from}/`, to: `${folder.to}/` }
+        : { from: nameOf(first!.data), to: nameOf(files[0].file) }
+      acceptMoves(files)
+      nodesRef.current = nodesRef.current.map((n) => {
+        const file = byOld.get(n.data.path)
+        if (!file) return n
+        const { path, folder, name, language, content } = file
+        return { ...n, data: { ...n.data, path, folder, name, language, content } }
+      })
+      setNodes(nodesRef.current)
+      rulesRef.current = movedRules(rulesRef.current, names.from, names.to)
+      setRules(rulesRef.current)
+      const inside = (name: string) => name.slice(name.indexOf('/') + 1)
+      remember((memory, root) => movedInMemory(memory, root, inside(names.from), inside(names.to)))
+      const place = (path: string) => byOld.get(path)?.path ?? path
+      useApp.setState((s) => ({ fontSizes: Object.fromEntries(Object.entries(s.fontSizes).map(([path, size]) => [place(path), size])) }))
+      beforeFitRef.current = new Map([...beforeFitRef.current].map(([path, size]) => [place(path), size]))
+      setReview((r) => (r.path === null ? r : { ...r, path: place(r.path) }))
+      if (folder) {
+        setEmptyFolders((folders) => folders.map((f) => (`${f}/`.startsWith(names.from) ? folder.to + f.slice(folder.from.length) : f)))
+      }
+      refreshGitSoon()
+    },
+    [setNodes],
+  )
+
+  /** A file to go to once it is on the board. */
+  const comingRef = useRef<string | null>(null)
+  const applyName = useCallback(
+    async (edit: NameEdit, name: string): Promise<string | null> => {
+      const bridge = window.canvas!.files
+      if (edit.kind === 'rename') {
+        const result = await bridge.rename(edit.entry, name)
+        if (!result.ok) return result.message
+        applyMoves(result.value)
+      } else if (edit.kind === 'folder') {
+        const result = await bridge.newFolder(edit.parent, name)
+        if (!result.ok) return result.message
+        setEmptyFolders((folders) => [...folders, result.value])
+      } else {
+        const result = await bridge.newFile(edit.parent, name)
+        if (!result.ok) return result.message
+        comingRef.current = result.value.path
+        absorbChanges([result.value.path])
+        takeChanges({ changed: [result.value], removed: [] })
+      }
+      return null
+    },
+    [applyMoves, takeChanges],
+  )
+
+  const removeEntries = useCallback(
+    async (entries: Entry[]) => {
+      const { notify } = useApp.getState()
+      const result = await window.canvas!.files.delete(entries)
+      if (!result.ok) return notify(result.message)
+      if (!result.value) return
+      const { done, problem } = result.value
+      const removed = done.flatMap((d) => d.removed)
+      dropEdits(removed)
+      absorbChanges(removed)
+      takeChanges({ changed: [], removed, removedFolders: done.flatMap((d) => d.removedFolders ?? []) })
+      const emptied = done.flatMap((d) => d.emptied ?? [])
+      if (emptied.length > 0) setEmptyFolders((folders) => [...new Set([...folders, ...emptied])])
+      if (problem) notify(problem)
+    },
+    [takeChanges],
   )
 
   // The main process asks before closing a window with unsaved files.
@@ -690,12 +942,12 @@ export default function App() {
   /** Put every visible file back in its folder's grid. Sizes stay, unless cards are fitted to their files. */
   const tidy = useCallback(() => {
     if (useApp.getState().plugins['fit-cards']) {
-      const metrics = editorPool.metrics()
+      const { fontSize, fontSizes } = useApp.getState()
       const before = beforeFitRef.current
       nodesRef.current = nodesRef.current.map((n) => {
         const { path, content, width, height } = n.data
         if (!before.has(path)) before.set(path, { width, height })
-        return withSize(n, fitSize(peekModel(path)?.getValue() ?? content, metrics))
+        return withSize(n, fitSize(peekModel(path)?.getValue() ?? content, editorPool.metrics(toPx(fontSizes[path] ?? fontSize))))
       })
     }
     const positions = layoutNodes(visibleNow())
@@ -1082,6 +1334,13 @@ export default function App() {
     [focusNode],
   )
 
+  useEffect(() => {
+    const file = explorerFiles.find((f) => f.path === comingRef.current)
+    if (!file) return
+    comingRef.current = null
+    focusNode(file.id)
+  }, [explorerFiles, focusNode])
+
   const focusFolder = useCallback(
     (path: string) => {
       const inside = (n: FileNodeType) => n.data.folder === path || n.data.folder.startsWith(`${path}/`)
@@ -1162,7 +1421,7 @@ export default function App() {
       openPanel: openPluginPanel,
       editWithClaude: editPluginWithClaude,
       openOnCanvas: (id) =>
-        void window.canvas!.plugins.open(id).then((result) => {
+        void (flushSession(), window.canvas!.plugins.open(id)).then((result) => {
           if (!result.ok) useApp.getState().notify(result.message)
           else if (result.value) showFolder(result.value)
         }),
@@ -1173,7 +1432,7 @@ export default function App() {
         else notify(result.value === null ? `${name} is up to date.` : `${name} is updated${result.value ? ` to ${result.value}` : ''}.`)
       },
     }),
-    [turnOnNew, openPluginPanel, editPluginWithClaude, showFolder],
+    [turnOnNew, openPluginPanel, editPluginWithClaude, showFolder, flushSession],
   )
 
   const openFar = useCallback(
@@ -1260,6 +1519,15 @@ export default function App() {
           if (picked.length === 1) attach(picked[0].id)
           break
         }
+        case 'font-reset':
+          useApp.setState({ fontSizes: {} })
+          break
+        case 'new-file':
+        case 'new-folder': {
+          const root = sessionRef.current?.name
+          if (root) startNaming({ kind: action === 'new-file' ? 'file' : 'folder', parent: root })
+          break
+        }
         case 'show-hidden':
           applyRules(NO_RULES)
           break
@@ -1328,18 +1596,14 @@ export default function App() {
           break
       }
     },
-    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow, attach, togglePanel, toggleTerminals, newTerminal, toggleGit, openGitHub, openPluginPanel],
+    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow, attach, togglePanel, toggleTerminals, newTerminal, toggleGit, openGitHub, openPluginPanel, startNaming],
   )
 
   // --- Right-click menus ----------------------------------------------------
   const [menu, setMenu] = useState<ContextMenuState | null>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
 
-  const onContextMenu = (e: MouseEvent<HTMLElement>) => {
-    e.preventDefault()
-    const target = e.target as Element
-    if (target.closest('.modal-backdrop')) return
-    const ops: BoardOps = {
+  const boardOps = (): BoardOps => ({
       files: explorerFiles,
       hidden,
       attached: new Map(attached.map((a) => [a.id, a.placement.dock])),
@@ -1353,7 +1617,19 @@ export default function App() {
       focusFolder,
       review: showReview,
       run: runAction,
-    }
+      disk: folder === null ? null : {
+        create: (kind, parent) => startNaming({ kind, parent }),
+        rename: (entry) => startNaming({ kind: 'rename', entry }),
+        remove: (entries) => void removeEntries(entries),
+      },
+  })
+  const panelOps = () => ({ ...boardOps(), toCanvas, toScreen, close: (id: string) => void closePanel(id) })
+
+  const onContextMenu = (e: MouseEvent<HTMLElement>) => {
+    e.preventDefault()
+    const target = e.target as Element
+    if (target.closest('.modal-backdrop')) return
+    const ops = boardOps()
     const open = (groups: ContextMenuState['groups']) => setMenu({ x: e.clientX, y: e.clientY, groups })
 
     const key = target.closest<HTMLElement>('.explorer__row')?.dataset.key
@@ -1368,7 +1644,7 @@ export default function App() {
     const panel = panelId ? getPanel(panelId) : undefined
     if (panel) {
       if (target.closest('input')) return open([textMenu()])
-      return open(panelMenu(panel, { ...ops, toCanvas, toScreen, close: (id) => void closePanel(id) }))
+      return open(panelMenu(panel, panelOps()))
     }
     if (target.closest(`.screen-window[data-window="${GIT_WINDOW}"]`) && !target.closest('textarea, input')) {
       return open([dockItems(gitWindow.placement.dock, ops, GIT_WINDOW)])
@@ -1393,7 +1669,7 @@ export default function App() {
 
     const pad = target.closest<HTMLElement>('.far-pad')?.dataset
     const farPanel = pad?.kind === 'panel' ? getPanel(pad.id!) : undefined
-    if (farPanel) return open(panelMenu(farPanel, { ...ops, toCanvas, toScreen, close: (id) => void closePanel(id) }))
+    if (farPanel) return open(panelMenu(farPanel, panelOps()))
     const label =
       pad?.kind === 'folder' ? pad.id : target.closest<HTMLElement>('.folder-region__label')?.parentElement?.dataset.folder
     if (label) return open(folderMenu(label, ops))
@@ -1563,7 +1839,7 @@ export default function App() {
           content: <TerminalWindow id={panel.number!} onCanvas={panel.onCanvas} />,
         }
       case 'preview':
-        return { content: <PreviewWindow claudeOn={!!plugins['claude-code']} /> }
+        return { content: <PreviewWindow claudeOn={!!plugins['claude-code']} onMenu={(x, y, click) => setMenu({ x, y, groups: [...pageMenu(click), ...panelMenu(panel, panelOps())] })} /> }
       case 'plugin': {
         const plugin = installedPlugins.find((p) => p.id === panel.plugin)!
         return { content: <PluginFrame key={plugin.revision} plugin={plugin} page="panel" /> }
@@ -1592,7 +1868,7 @@ export default function App() {
 
   return (
     <div className="app" onContextMenu={onContextMenu}>
-      <AppMenuBar onAction={runAction} selectedCount={selected.length} hiddenCount={hidden.size} claudeOpen={claudeOpen} terminalOpen={shownPanels.some((p) => p.kind === 'terminal')} previewOpen={shownPanels.some((p) => p.kind === 'preview')} gitOpen={gitWindow.open} />
+      <AppMenuBar onAction={runAction} selectedCount={selected.length} hiddenCount={hidden.size} claudeOpen={claudeOpen} terminalOpen={shownPanels.some((p) => p.kind === 'terminal')} previewOpen={shownPanels.some((p) => p.kind === 'preview')} gitOpen={gitWindow.open} folderOpen={folder !== null} />
       <div className="app__body">
           <div className={`canvas-wrap${gpuOn ? ' gpu-canvas' : ''}`} onPointerMove={onCanvasPointerMove} onPointerDownCapture={pauseFollowing} onWheelCapture={pauseFollowing}>
             <NodeActionsContext.Provider value={nodeActions}>
@@ -1612,6 +1888,7 @@ export default function App() {
               // together with its unsaved edits.
               deleteKeyCode={null}
               maxZoom={MAX_ZOOM}
+              onMoveEnd={keepSoon}
               proOptions={{ hideAttribution: false }}
               // On the GPU canvas a node is just a hit target, cheap to mount, and
               // every mounted one costs the browser time per frame. The DOM tiers
@@ -1672,6 +1949,11 @@ export default function App() {
           <SideDock side="left" label="the explorer" width={dockWidths.explorer} min={180} initial={INITIAL_WIDTHS.explorer} onWidth={(width) => setDockWidth('explorer', width)}>
           <Explorer
             files={explorerFiles}
+            emptyFolders={emptyFolders}
+            edit={nameEdit}
+            onEdit={folder === null ? null : startNaming}
+            onName={applyName}
+            onDelete={removeEntries}
             selectedId={selectedId}
             totalFiles={totalFiles}
             hidden={hidden}

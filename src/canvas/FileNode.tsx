@@ -12,7 +12,7 @@ import { Handle, NodeResizer, Position, type NodeProps, type Node } from '@xyflo
 import { useChanges } from '../changes/changes'
 import { useClaude } from '../claude/session'
 import { PluginBadges } from '../plugins/PluginBadges'
-import { useApp, selectGpu, selectTier } from '../store'
+import { useApp, selectFontPx, selectGpu, selectTier } from '../store'
 import { editorPool, newOwnerKey } from './editorPool'
 import { getModel } from './models'
 import { countLines, formatCount, getPreviewSnapshot, peekPreviewSnapshot } from './colorize'
@@ -52,7 +52,7 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
     tier === 'live' && s.mode === 'counter' ? s.settledZoom : 1,
   )
   const settledZoom = mode === 'counter' ? liveSettledZoom : 1
-  const baseFontSize = useApp((s) => s.baseFontSize)
+  const fontPx = useApp(selectFontPx(data.path))
   const { setNodeSize, attach, review } = useContext(NodeActionsContext)
 
   const hostRef = useRef<HTMLDivElement | null>(null)
@@ -91,7 +91,7 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
   const compensation = mode === 'counter' ? Math.max(settledZoom, 0.05) : 1
   const innerWidth = bodyWidth * compensation
   const innerHeight = bodyHeight * compensation
-  const fontSize = Math.max(2, Math.round(baseFontSize * compensation))
+  const fontSize = mode === 'counter' ? Math.max(2, Math.round(fontPx * compensation)) : fontPx
 
   useLayoutEffect(() => {
     workRef.current?.cancel()
@@ -243,6 +243,7 @@ const BlockTier = memo(function BlockTier({ accent, data }: { accent: string; da
  * theme produce the colours, and the twin node shares the cached bitmap.
  */
 function PreviewTier({ data }: { data: FileNodeData }) {
+  const fontPx = useApp(selectFontPx(data.path))
   const theme = useApp((s) => s.theme)
   const model = useMemo(
     () => getModel(data.path, data.content, data.language),
@@ -259,10 +260,11 @@ function PreviewTier({ data }: { data: FileNodeData }) {
     theme,
     w: snapW,
     h: snapH,
-    canvas: peekPreviewSnapshot(data.path, model, snapW, snapH),
+    fontPx,
+    canvas: peekPreviewSnapshot(data.path, model, snapW, snapH, fontPx),
   }))
   const valid =
-    entry.model === model && entry.theme === theme && entry.w === snapW && entry.h === snapH
+    entry.model === model && entry.theme === theme && entry.w === snapW && entry.h === snapH && entry.fontPx === fontPx
   const snapshot = valid ? entry.canvas : null
 
   useEffect(() => {
@@ -274,10 +276,10 @@ function PreviewTier({ data }: { data: FileNodeData }) {
     applyMonacoTheme(theme)
 
     const commit = (canvas: HTMLCanvasElement | null) => {
-      if (!cancelled) setEntry({ model, theme, w: snapW, h: snapH, canvas })
+      if (!cancelled) setEntry({ model, theme, w: snapW, h: snapH, fontPx, canvas })
     }
     const load = () => {
-      void getPreviewSnapshot(data.path, model, snapW, snapH).then(
+      void getPreviewSnapshot(data.path, model, snapW, snapH, fontPx).then(
         (canvas) => commit(canvas),
         () => {
           /* tokenizer failure — keep showing the previous snapshot */
@@ -285,7 +287,7 @@ function PreviewTier({ data }: { data: FileNodeData }) {
       )
     }
 
-    const initial = peekPreviewSnapshot(data.path, model, snapW, snapH)
+    const initial = peekPreviewSnapshot(data.path, model, snapW, snapH, fontPx)
     if (initial) {
       commit(initial)
     } else {
@@ -304,7 +306,7 @@ function PreviewTier({ data }: { data: FileNodeData }) {
       window.clearTimeout(timer)
       sub.dispose()
     }
-  }, [data.path, model, snapW, snapH, theme])
+  }, [data.path, model, snapW, snapH, fontPx, theme])
 
   useEffect(() => {
     const canvas = canvasRef.current

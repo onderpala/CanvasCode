@@ -118,6 +118,13 @@ export function learnUsed(memory: Memory, root: string, path: string): Memory {
   return vote(withProject(memory, root, { used: [...used, path].slice(-MOST_USED) }), kindsOf(path), false)
 }
 
+/** A file or folder ('a/b/') got another name. */
+export function moved(memory: Memory, root: string, from: string, to: string): Memory {
+  const place = (path: string) => (path === from || (from.endsWith('/') && path.startsWith(from)) ? to + path.slice(from.length) : path)
+  const { ignored, kept, hid, used } = projectOf(memory, root)
+  return withProject(memory, root, { ignored: ignored.map(place), kept: kept.map(place), hid: hid.map(place), used: used.map(place) })
+}
+
 export function ignore(memory: Memory, root: string, paths: string[]): Memory {
   const { ignored } = projectOf(memory, root)
   return withProject(memory, root, { ignored: [...new Set([...ignored, ...paths])] })

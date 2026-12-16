@@ -1,5 +1,6 @@
-import { applyDiskContent, diskVersions, isModified, markSaved, modelText, modelVersion } from './canvas/models'
-import { recordDiskChanges, recordSave, resetChanges } from './changes/changes'
+import type { Outcome } from './plugins/plugins'
+import { applyDiskContent, diskVersions, isModified, markSaved, modelText, modelVersion, moveModel } from './canvas/models'
+import { moveChanges, recordDiskChanges, recordSave, resetChanges } from './changes/changes'
 import { useApp } from './store'
 
 /** One source file as the main process reads it. */
@@ -20,11 +21,28 @@ export interface OpenedFolder {
   tooLarge: number
   unreadable: number
   watching: boolean
+  session: string | null
+  emptyFolders: string[]
 }
 
 export interface WorkspaceChanges {
   changed: LoadedFile[]
   removed: string[]
+  removedFolders?: string[]
+}
+
+export type Entry = { path: string } | { folder: string }
+
+export interface Moved {
+  files: Array<{ from: string; file: LoadedFile }>
+  folder: { from: string; to: string } | null
+}
+
+export interface FilesBridge {
+  newFolder: (parent: string, name: string) => Promise<Outcome<string>>
+  newFile: (parent: string, name: string) => Promise<Outcome<LoadedFile>>
+  rename: (entry: Entry, name: string) => Promise<Outcome<Moved>>
+  delete: (entries: Entry[]) => Promise<Outcome<{ done: Array<WorkspaceChanges & { emptied: string | null }>; problem: string | null } | null>>
 }
 
 export type SaveResult =
@@ -50,6 +68,25 @@ export function acceptFromDisk(file: LoadedFile, force = false): boolean {
   applyDiskContent(file.path, file.content)
   diskVersions.set(file.path, file.mtimeMs)
   return true
+}
+
+/** Files got another name: their edits and what is known about them go along. */
+export function acceptMoves(moved: Moved['files']): void {
+  for (const { from, file } of moved) {
+    // First: only edits to files on disk count as unsaved.
+    diskVersions.delete(from)
+    diskVersions.set(file.path, file.mtimeMs)
+    moveModel(from, file.path, file.content, file.language)
+  }
+  moveChanges(moved)
+}
+
+/** The user deletes these, edits included. */
+export function dropEdits(paths: string[]): void {
+  for (const path of paths) {
+    const version = modelVersion(path)
+    if (version !== undefined) markSaved(path, version)
+  }
 }
 
 const saving = new Map<string, Promise<boolean>>()

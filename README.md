@@ -29,6 +29,19 @@ npm start        # production build, then launch
 `npm run dev` is the one you want. The browser dev server alone works too, but
 "Open folder…" needs the Electron shell.
 
+## What is kept, and where
+
+How you leave a canvas is saved in the folder it shows, in `.canvascode/canvas.json`:
+places and sizes of the cards, what is hidden, windows on the screen, text sizes and the
+part you were looking at. Opening the folder brings it all back, also after the folder was
+moved. Nothing is written until you arrange something. Git ignores the folder through the
+`.gitignore` inside it; delete that file to share your canvas with others. Terminals, Claude
+Code and the address of the web preview are not started or opened again by it, since a
+folder can come from anyone.
+
+Text size goes from 0 to 100, with 50 the ordinary size. *View → Font size* sets it for all
+files, and right-clicking files gives them one of their own.
+
 ## Editors on a zoomable canvas
 
 CanvasCode began as a *spike*, a small throwaway experiment, to find out whether

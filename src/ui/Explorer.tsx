@@ -17,6 +17,7 @@ import { IgnoreBar } from '../ignore/IgnoreDialog'
 import { PluginBadges } from '../plugins/PluginBadges'
 import { PinIcon } from '../screen/ScreenLayer'
 import { selectTier, useApp } from '../store'
+import type { Entry } from '../workspace'
 
 export interface ExplorerFile {
   id: string
@@ -26,8 +27,18 @@ export interface ExplorerFile {
   language: string
 }
 
+/** A name being typed: for something new in `parent`, or for something that exists. */
+export type NameEdit = { kind: 'file' | 'folder'; parent: string } | { kind: 'rename'; entry: Entry }
+
 interface ExplorerProps {
   files: ExplorerFile[]
+  emptyFolders: readonly string[]
+  edit: NameEdit | null
+  /** Null on the sample board, which is nowhere on disk. */
+  onEdit: ((edit: NameEdit | null) => void) | null
+  /** Returns what is wrong with the name, or null when it is done. */
+  onName: (edit: NameEdit, name: string) => Promise<string | null>
+  onDelete: (entries: Entry[]) => void
   selectedId: string | null
   /** Files found in the opened folder, when that is more than the board holds. */
   totalFiles: number
@@ -49,6 +60,7 @@ interface ExplorerProps {
 type Row =
   | { kind: 'folder'; key: string; depth: number; tree: FolderTree<ExplorerFile>; count: number; hue: number | null; open: boolean }
   | { kind: 'file'; key: string; depth: number; file: ExplorerFile }
+  | { kind: 'new'; key: string; depth: number }
 
 const byName = (a: ExplorerFile, b: ExplorerFile) =>
   a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
@@ -62,12 +74,18 @@ const folderPaths = (tree: FolderTree<ExplorerFile>): string[] => [
 ]
 
 /** The visible rows, top to bottom: subfolders first, then files, like VS Code. */
-function flatten(tree: FolderTree<ExplorerFile>, collapsed: ReadonlySet<string>): Row[] {
+function flatten(tree: FolderTree<ExplorerFile>, collapsed: ReadonlySet<string>, newIn: string | null): Row[] {
   const rows: Row[] = []
+  let placed = false
   const visit = (node: FolderTree<ExplorerFile>, depth: number, hue: number | null) => {
     const open = !collapsed.has(node.path)
     rows.push({ kind: 'folder', key: `d:${node.path}`, depth, tree: node, count: countFiles(node), hue, open })
     if (!open) return
+    // A folder folded into the one inside it has no row of its own.
+    if (newIn !== null && `${node.path}/`.startsWith(`${newIn}/`) && !placed) {
+      placed = true
+      rows.push({ kind: 'new', key: 'new', depth: depth + 1 })
+    }
     // Same colour rule as the folder areas on the board.
     node.children.forEach((child, i) =>
       visit(child, depth + 1, hue ?? (node.children.length > 1 ? i : null)),
@@ -87,6 +105,11 @@ const NOTHING: ReadonlySet<string> = new Set()
 
 export const Explorer = memo(function Explorer({
   files,
+  emptyFolders,
+  edit,
+  onEdit,
+  onName,
+  onDelete,
   selectedId,
   totalFiles,
   hidden,
@@ -112,10 +135,12 @@ export const Explorer = memo(function Explorer({
     const matches = q
       ? files.filter((f) => `${f.folder}/${f.name}`.toLowerCase().includes(q))
       : files
-    return matches.length > 0 ? buildTree(matches) : null
-  }, [files, q])
+    const folders = q ? emptyFolders.filter((folder) => folder.toLowerCase().includes(q)) : emptyFolders
+    return matches.length + folders.length > 0 ? buildTree(matches, folders) : null
+  }, [files, emptyFolders, q])
+  const newIn = edit && edit.kind !== 'rename' ? edit.parent : null
   // While filtering, every match is shown whatever was collapsed before.
-  const rows = useMemo(() => (tree ? flatten(tree, q ? NOTHING : collapsed) : []), [tree, collapsed, q])
+  const rows = useMemo(() => (tree ? flatten(tree, q ? NOTHING : collapsed, newIn) : []), [tree, collapsed, q, newIn])
 
   /** Folders with at least one file on the canvas; null when nothing is hidden. */
   const shownFolders = useMemo(() => {
@@ -128,10 +153,10 @@ export const Explorer = memo(function Explorer({
     return paths
   }, [files, hidden])
   const isHidden = (row: Row) =>
-    row.kind === 'file' ? hidden.has(row.file.id) : !!shownFolders && !shownFolders.has(row.tree.path)
+    row.kind === 'file' ? hidden.has(row.file.id) : row.kind === 'folder' && row.count > 0 && !!shownFolders && !shownFolders.has(row.tree.path)
   const isAttached = (row: Row) => row.kind === 'file' && attached.has(row.file.id)
   const toggleHidden = (row: Row) =>
-    onSetHidden(
+    row.kind !== 'new' && onSetHidden(
       [row.kind === 'file' ? { kind: 'file', file: row.file } : { kind: 'folder', path: row.tree.path }],
       !isHidden(row),
     )
@@ -185,6 +210,38 @@ export const Explorer = memo(function Explorer({
     if (index >= 0 || !selectedId) revealed.current = selectedId
   }, [selectedId, rows])
 
+  // A name being typed must be in view, in a folder that is open.
+  useEffect(() => {
+    if (!edit) return
+    if (edit.kind !== 'rename') {
+      const inside = edit.parent
+      setQuery('')
+      setCollapsed((prev) => {
+        const next = [...prev].filter((p) => p !== inside && !inside.startsWith(`${p}/`))
+        return next.length === prev.size ? prev : new Set(next)
+      })
+    } else {
+      const path = entryFolder(edit, files)
+      setCollapsed((prev) => {
+        const next = [...prev].filter((p) => !path.startsWith(`${p}/`))
+        return next.length === prev.size ? prev : new Set(next)
+      })
+    }
+  }, [edit, files])
+  const editKey = edit && (edit.kind !== 'rename' ? 'new' : 'folder' in edit.entry ? `d:${edit.entry.folder}` : `f:${files.find((f) => 'path' in edit.entry && f.path === edit.entry.path)?.id}`)
+  const editAt = editKey ? rows.findIndex((r) => r.key === editKey) : -1
+  useEffect(() => {
+    if (editAt >= 0) queueMicrotask(() => reveal(editAt))
+  }, [editAt])
+
+  const entryOf = (row: Row): Entry | null =>
+    row.kind === 'file' ? { path: row.file.path } : row.kind === 'folder' && row.tree.path.includes('/') ? { folder: row.tree.path } : null
+  /** Where something new goes: the folder under the cursor, or the one of the file there. */
+  const parentNow = () => {
+    const row = rows[current]
+    return row?.kind === 'file' ? row.file.folder : row?.kind === 'folder' ? row.tree.path : (rows[0]?.kind === 'folder' ? rows[0].tree.path.split('/')[0] : '')
+  }
+
   const setOpen = (path: string, open: boolean) =>
     setCollapsed((prev) => {
       const next = new Set(prev)
@@ -194,6 +251,7 @@ export const Explorer = memo(function Explorer({
     })
 
   const activate = (row: Row) => {
+    if (row.kind === 'new') return
     setCursor(row.key)
     if (row.kind === 'file') onFocusFile(row.file.id)
     else setOpen(row.tree.path, !row.open)
@@ -241,6 +299,14 @@ export const Explorer = memo(function Explorer({
       case ' ':
         activate(row)
         break
+      case 'F2':
+      case 'Delete': {
+        const entry = entryOf(row)
+        if (!entry || !onEdit) return
+        if (e.key === 'F2') onEdit({ kind: 'rename', entry })
+        else onDelete([entry])
+        break
+      }
       case 'h':
         // Not the canvas shortcut too, which would hide the selected cards.
         if (!isAttached(row)) toggleHidden(row)
@@ -264,6 +330,22 @@ export const Explorer = memo(function Explorer({
           {files.length.toLocaleString('en')}
           {totalFiles > files.length && ` of ${totalFiles.toLocaleString('en')}`} files
         </span>
+        {onEdit && (['file', 'folder'] as const).map((kind) => (
+          <button
+            key={kind}
+            type="button"
+            className="explorer__collapse"
+            title={kind === 'file' ? 'New file' : 'New folder'}
+            aria-label={kind === 'file' ? 'New file' : 'New folder'}
+            onClick={() => onEdit({ kind, parent: parentNow() })}
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3">
+              {kind === 'file'
+                ? <path d="M8.5 13.5h-5v-11h5l3 3V8M8.5 2.5v3h3M12 10v5M9.5 12.5h5" />
+                : <path d="M8 12.5H2v-9h4l1.5 1.8H14v3.2M12 9.5v5M9.5 12h5" />}
+            </svg>
+          </button>
+        ))}
         <button
           type="button"
           className="explorer__collapse"
@@ -289,7 +371,21 @@ export const Explorer = memo(function Explorer({
       </div>
       <div className="explorer__list" role="tree" aria-label="Files" ref={listRef} onKeyDown={onKeyDown}>
         <div style={{ height: first * ROW_HEIGHT }} />
-        {shown.map((row, i) => (
+        {shown.map((row, i) => row.kind === 'new' || row.key === editKey ? (
+          <div key={row.key} data-key={row.key} role="none" className="explorer__row is-naming" style={{ '--depth': row.depth } as CSSProperties}>
+            <NameField
+              key={row.key}
+              label={row.kind !== 'new' ? 'New name' : edit!.kind === 'folder' ? 'Name of the new folder' : 'Name of the new file'}
+              placeholder={row.kind !== 'new' ? '' : edit!.kind === 'folder' ? 'folder' : 'name.ts'}
+              initial={row.kind === 'file' ? row.file.path.split(/[\\/]/).pop()! : row.kind === 'folder' ? row.tree.path.split('/').pop()! : ''}
+              onName={(name) => onName(edit!, name)}
+              onDone={(focus) => {
+                onEdit?.(null)
+                if (focus) queueMicrotask(() => listRef.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus())
+              }}
+            />
+          </div>
+        ) : (
           <div
             key={row.key}
             data-key={row.key}
@@ -399,6 +495,87 @@ export const Explorer = memo(function Explorer({
     </aside>
   )
 })
+
+/** The folder something is in, to open the ones above it. */
+function entryFolder({ entry }: { entry: Entry }, files: ExplorerFile[]): string {
+  if ('folder' in entry) return entry.folder
+  const file = files.find((f) => f.path === entry.path)
+  return file ? `${file.folder}/` : ''
+}
+
+interface NameFieldProps {
+  label: string
+  placeholder: string
+  initial: string
+  onName: (name: string) => Promise<string | null>
+  /** Whether the keyboard goes back to the list. */
+  onDone: (focus: boolean) => void
+}
+
+function NameField({ label, placeholder, initial, onName, onDone }: NameFieldProps) {
+  const [name, setName] = useState(initial)
+  const [problem, setProblem] = useState<string | null>(null)
+  const ref = useRef<HTMLInputElement | null>(null)
+  const state = useRef<'typing' | 'busy' | 'done'>('typing')
+
+  useEffect(() => {
+    const input = ref.current!
+    // After the menu this came from has given focus back.
+    const timer = window.setTimeout(() => {
+      input.focus()
+      const dot = initial.lastIndexOf('.')
+      input.setSelectionRange(0, dot > 0 ? dot : initial.length)
+    })
+    return () => window.clearTimeout(timer)
+  }, [initial])
+
+  const finish = (focus: boolean) => {
+    if (state.current === 'done') return
+    state.current = 'done'
+    onDone(focus)
+  }
+  const commit = async (leaving: boolean) => {
+    if (state.current !== 'typing') return
+    const next = name.trim()
+    if (!next || next === initial) return finish(!leaving)
+    state.current = 'busy'
+    const wrong = await onName(next)
+    if (wrong === null) return finish(!leaving)
+    if (leaving) {
+      useApp.getState().notify(wrong)
+      return finish(false)
+    }
+    state.current = 'typing'
+    setProblem(wrong)
+  }
+
+  return (
+    <>
+      <input
+        ref={ref}
+        value={name}
+        aria-label={label}
+        placeholder={placeholder}
+        aria-invalid={problem !== null}
+        spellCheck={false}
+        onChange={(e) => {
+          setName(e.target.value)
+          setProblem(null)
+        }}
+        onKeyDown={(e) => {
+          e.stopPropagation()
+          if (e.key === 'Enter') void commit(false)
+          else if (e.key === 'Escape') finish(true)
+        }}
+        onBlur={() => {
+          // Not when the whole app loses focus.
+          if (document.hasFocus()) void commit(true)
+        }}
+      />
+      {problem && <span className="explorer__problem" role="alert">{problem}</span>}
+    </>
+  )
+}
 
 /** Subscribes alone, so a file going live does not re-render the whole tree. */
 function FileMarks({ file }: { file: ExplorerFile }) {

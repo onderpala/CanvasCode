@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useStore, type ReactFlowState } from '@xyflow/react'
-import { useApp } from '../store'
+import { selectFontPx, useApp } from '../store'
 import { nodeHeight, nodeWidth, useBoard } from './board'
 import { editorPool, newOwnerKey } from './editorPool'
 import { getModel } from './models'
@@ -25,7 +25,6 @@ export function OverlayLayer() {
 function OverlayEditors() {
   const liveIds = useApp((s) => s.liveIds)
   const settledZoom = useApp((s) => s.settledZoom)
-  const baseFontSize = useApp((s) => s.baseFontSize)
   const transform = useStore((s: ReactFlowState) => s.transform)
   const nodes = useBoard((s) => s.nodes)
 
@@ -54,7 +53,7 @@ function OverlayEditors() {
             innerWidth={width * sz}
             innerHeight={height * sz}
             scale={zoom / sz}
-            fontSize={Math.max(2, Math.round(baseFontSize * sz))}
+            zoomed={sz}
           />
         )
       })}
@@ -72,7 +71,7 @@ interface OverlayEditorProps {
   innerWidth: number
   innerHeight: number
   scale: number
-  fontSize: number
+  zoomed: number
 }
 
 function OverlayEditor({
@@ -85,8 +84,10 @@ function OverlayEditor({
   innerWidth,
   innerHeight,
   scale,
-  fontSize,
+  zoomed,
 }: OverlayEditorProps) {
+  const fontPx = useApp(selectFontPx(data.path))
+  const fontSize = Math.max(2, Math.round(fontPx * zoomed))
   const hostRef = useRef<HTMLDivElement | null>(null)
   const workRef = useRef<WorkHandle | null>(null)
   // Distinct from the FileNode's owner key for the same node, so the two

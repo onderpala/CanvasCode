@@ -2831,3 +2831,76 @@ form.git__branch {
   flex: 1 1 100%;
   gap: 8px;
 }
+
+/* --- Naming files in the Explorer, and text size --------------------------- */
+
+.explorer__row.is-naming {
+  cursor: default;
+}
+
+.explorer__row.is-naming input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  margin-left: 16px;
+  padding: 0 6px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  outline: none;
+  background: var(--surface-raised);
+  color: var(--text);
+  font: inherit;
+}
+
+.explorer__row.is-naming input[aria-invalid='true'] {
+  border-color: var(--bad);
+}
+
+.explorer__problem {
+  position: absolute;
+  top: 25px;
+  right: 8px;
+  left: calc(24px + var(--depth) * var(--indent));
+  z-index: 3;
+  padding: 6px 8px;
+  border: 1px solid var(--bad);
+  border-radius: 4px;
+  background: var(--surface-raised);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.context-menu__slider {
+  padding: 4px 6px 4px 12px;
+}
+
+.context-menu__slider label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+}
+
+.context-menu__slider output {
+  width: 24px;
+}
+
+.context-menu__slider button {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.context-menu__slider button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.context-menu__slider button:not(:disabled):is(:hover, :focus-visible) {
+  border-color: var(--accent);
+}

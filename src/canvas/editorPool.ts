@@ -1,4 +1,5 @@
 import { monaco } from '../monaco/setup'
+import { toPx } from './fontSize'
 import { useApp } from '../store'
 import type { EditorMetrics } from './fitSize'
 
@@ -69,16 +70,15 @@ class EditorPool {
     return true
   }
 
-  /** How large text is in the editors, which make up the live cards. */
-  metrics(): EditorMetrics {
+  /** How large text of this size is in the editors, which make up the live cards. */
+  metrics(px = toPx(useApp.getState().fontSize)): EditorMetrics {
     if (this.slots.length === 0) this.create()
     const { editor } = this.slots[0]
     // `acquire` sets the size of the mode in use; cards are measured at the plain one.
     const { typicalHalfwidthCharacterWidth, fontSize } = editor.getOption(monaco.editor.EditorOption.fontInfo)
-    const { baseFontSize } = useApp.getState()
     return {
-      charWidth: (typicalHalfwidthCharacterWidth / fontSize) * baseFontSize,
-      lineHeight: Math.round(baseFontSize * 1.5),
+      charWidth: (typicalHalfwidthCharacterWidth / fontSize) * px,
+      lineHeight: Math.round(px * 1.5),
     }
   }
 
@@ -119,6 +119,10 @@ class EditorPool {
     })
     this.dedicated.set(owner, { editor, dom, owner, lastUsed: 0 })
     return editor
+  }
+
+  setDedicatedFont(owner: string, fontSize: number): void {
+    this.dedicated.get(owner)?.editor.updateOptions({ fontSize, lineHeight: Math.round(fontSize * 1.5) })
   }
 
   releaseDedicated(owner: string): void {

@@ -2,7 +2,7 @@ import { memo, useEffect, useRef } from 'react'
 import type { FileNodeData } from '../canvas/FileNode'
 import { editorPool } from '../canvas/editorPool'
 import { getModel } from '../canvas/models'
-import { useApp } from '../store'
+import { selectFontPx, useApp } from '../store'
 
 export const windowOwner = (id: string) => `screen:${id}`
 
@@ -12,7 +12,9 @@ export const windowOwner = (id: string) => `screen:${id}`
  */
 export const FileWindow = memo(function FileWindow({ id, data }: { id: string; data: FileNodeData }) {
   const hostRef = useRef<HTMLDivElement | null>(null)
-  const fontSize = useApp((s) => s.baseFontSize)
+  const fontSize = useApp(selectFontPx(data.path))
+  const fontRef = useRef(fontSize)
+  fontRef.current = fontSize
   const dataRef = useRef(data)
   dataRef.current = data
   const { path, language } = data
@@ -20,14 +22,16 @@ export const FileWindow = memo(function FileWindow({ id, data }: { id: string; d
   useEffect(() => {
     const host = hostRef.current!
     const owner = windowOwner(id)
-    const editor = editorPool.dedicate(owner, host, getModel(path, dataRef.current.content, language), fontSize)
+    const editor = editorPool.dedicate(owner, host, getModel(path, dataRef.current.content, language), fontRef.current)
     const resize = new ResizeObserver(() => editor.layout({ width: host.clientWidth, height: host.clientHeight }))
     resize.observe(host)
     return () => {
       resize.disconnect()
       editorPool.releaseDedicated(owner)
     }
-  }, [id, path, language, fontSize])
+  }, [id, path, language])
+
+  useEffect(() => editorPool.setDedicatedFont(windowOwner(id), fontSize), [id, fontSize])
 
   return <div className="screen-window__editor" ref={hostRef} />
 })

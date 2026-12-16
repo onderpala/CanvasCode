@@ -44,9 +44,11 @@ interface AppMenuBarProps {
   terminalOpen: boolean
   previewOpen: boolean
   gitOpen: boolean
+  /** A folder is open, rather than the sample board. */
+  folderOpen: boolean
 }
 
-export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, terminalOpen, previewOpen, gitOpen }: AppMenuBarProps) {
+export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, terminalOpen, previewOpen, gitOpen, folderOpen }: AppMenuBarProps) {
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
 
@@ -65,7 +67,9 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
   const poolMax = useApp((s) => s.poolMax)
   const liveThreshold = useApp((s) => s.liveThreshold)
   const previewThreshold = useApp((s) => s.previewThreshold)
-  const { setPoolMax, setLiveThreshold, setPreviewThreshold } = useApp.getState()
+  const fontSize = useApp((s) => s.fontSize)
+  const ownSizes = useApp((s) => Object.keys(s.fontSizes).length)
+  const { setFontSize, setPoolMax, setLiveThreshold, setPreviewThreshold } = useApp.getState()
   const theme = useApp((s) => s.theme)
   const unsavedCount = useApp((s) => Object.keys(s.unsaved).length)
 
@@ -92,6 +96,10 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
       items: [
         { label: 'Open Folder…', shortcut: 'Ctrl+O', action: 'open-folder' },
         { label: 'Open from GitHub…', action: 'open-github' },
+        { separator: true },
+        { label: 'New File…', action: 'new-file', disabled: !folderOpen },
+        { label: 'New Folder…', action: 'new-folder', disabled: !folderOpen },
+        { separator: true },
         { label: 'Reset Board', shortcut: 'Ctrl+Shift+R', action: 'reset' },
         { separator: true },
         { label: 'Save', shortcut: 'Ctrl+S', action: 'save', disabled: unsavedCount === 0 },
@@ -136,6 +144,18 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
         { label: 'Zoom Out', shortcut: 'Ctrl+-', action: 'zoom-out' },
         { label: 'Fit View', shortcut: 'F', action: 'fit-view' },
         { label: 'Reset Zoom (100%)', shortcut: 'Ctrl+0', action: 'zoom-reset' },
+        { heading: 'Font size' },
+        {
+          slider: {
+            label: 'Default',
+            hint: 'Text size of all files without one of their own. Right-click a file to give it one.',
+            value: fontSize, min: 0, max: 100, step: 1, onChange: setFontSize,
+          },
+        },
+        {
+          label: ownSizes > 0 ? `Use Default for All Files (${ownSizes} differ${ownSizes === 1 ? 's' : ''})` : 'Use Default for All Files',
+          action: 'font-reset', disabled: ownSizes === 0,
+        },
         { heading: 'Editor zoom mode' },
         { label: 'Naive', shortcut: '1', action: 'mode-naive', checked: mode === 'naive' },
         { label: 'Counter-scale', shortcut: '2', action: 'mode-counter', checked: mode === 'counter' },

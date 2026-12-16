@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { watch, type FSWatcher, type Stats } from 'node:fs'
+import fsSync, { watch, type FSWatcher, type Stats } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -52,12 +52,46 @@ export interface OpenedFolder {
   tooLarge: number
   unreadable: number
   watching: boolean
+  /** How the canvas was left, as text: it comes from the folder, so the page checks it. */
+  session: string | null
+  /** Folders without any file to show, made in the app. Like `LoadedFile.folder`. */
+  emptyFolders: string[]
 }
 
 export interface WorkspaceChanges {
   changed: LoadedFile[]
   removed: string[]
+  /** Folders from `emptyFolders` that are gone. */
+  removedFolders?: string[]
 }
+
+/** A file or folder on the board. */
+export type Entry = { path: string } | { folder: string }
+
+/** Files with another place after a rename, and the folder if it was one. */
+export interface Moved {
+  files: Array<{ from: string; file: LoadedFile }>
+  folder: { from: string; to: string } | null
+}
+
+/** Where the app keeps what belongs to a folder. Git is told to leave it out. */
+const OWN_FOLDER = '.canvascode'
+const SESSION_FILE = 'canvas.json'
+const MAX_SESSION = 4 * 1024 * 1024
+
+/** Null for a name every system accepts and the board can show, else what is wrong with it. */
+function nameProblem(name: string): string | null {
+  if (!name || name === '.' || name === '..') return 'Type a name.'
+  // eslint-disable-next-line no-control-regex
+  if (/[\\/:*?"<>|\u0000-\u001f]/.test(name)) return 'A name cannot have any of these: \\ / : * ? " < > |'
+  if (/[. ]$/.test(name)) return 'A name cannot end with a dot or a space.'
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) return 'Windows does not allow this name.'
+  if (name.length > 200) return 'This name is too long.'
+  if (name.startsWith('.') || SKIP_DIRS.has(name)) return `CanvasCode does not show “${name}”, so it cannot be made here.`
+  return null
+}
+
+const KINDS = [...EXTENSIONS.keys()].join(' ')
 
 type ReadResult = LoadedFile | 'too-large' | 'unreadable' | 'missing'
 
@@ -163,6 +197,8 @@ export class Workspace {
   private readonly writable = new Set<string>()
   private readonly watchers = new Map<string, FSWatcher>()
   private readonly pending = new Set<string>()
+  /** Folders made here that have no files yet. */
+  private readonly emptyDirs = new Set<string>()
   private timer: NodeJS.Timeout | undefined
   private flushing = false
   private loaded = false
@@ -201,7 +237,10 @@ export class Workspace {
       tooLarge: 0,
       unreadable: 0,
       watching,
+      session: await this.readSession(),
+      emptyFolders: [],
     }
+    opened.emptyFolders = await this.findEmpty(opened.session)
     for (let at = 0; at < listing.files.length && opened.files.length < MAX_FILES; ) {
       const batch = listing.files.slice(at, at + MAX_FILES - opened.files.length)
       at += batch.length
@@ -324,6 +363,11 @@ export class Workspace {
             this.known.delete(known)
             changes.removed.push(known)
           }
+          for (const dir of [...this.emptyDirs]) {
+            if (dir !== full && !dir.startsWith(full + path.sep)) continue
+            this.emptyDirs.delete(dir)
+            ;(changes.removedFolders ??= []).push(this.onBoard(dir))
+          }
         } else if (stat.isDirectory()) {
           // A directory that is new to us, by creation or rename: look inside, as
           // its files may predate the watch, or never be reported one by one.
@@ -349,7 +393,7 @@ export class Workspace {
         const result = await this.read(this.relative(full))
         if (typeof result === 'object') changes.changed.push(result)
       }
-      if (!this.closed && changes.changed.length + changes.removed.length > 0) this.onChanges(changes)
+      if (!this.closed && changes.changed.length + changes.removed.length + (changes.removedFolders?.length ?? 0) > 0) this.onChanges(changes)
     } finally {
       this.flushing = false
       if (this.pending.size > 0 && !this.closed) this.scheduleFlush()
@@ -413,6 +457,178 @@ export class Workspace {
   async reload(full: string): Promise<LoadedFile | null> {
     const result = await this.read(this.relative(full))
     return typeof result === 'object' ? result : null
+  }
+
+  // --- New, renamed and deleted files -----------------------------------------
+
+  /** A folder as the board names it. */
+  private onBoard = (full: string): string => {
+    const relative = this.relative(full)
+    return relative ? `${this.name}/${relative}` : this.name
+  }
+
+  /** Full path of something on the board. */
+  async locate(entry: Entry): Promise<string> {
+    const full = 'path' in entry ? (this.known.has(entry.path) ? entry.path : null) : this.folderPath(String(entry.folder))
+    if (!full) throw new Error('This is not in the opened folder.')
+    const stat = await fs.lstat(full).catch(() => null)
+    if (!stat) throw new Error('This is no longer on disk.')
+    // Followed, a link in between could lead outside.
+    const real = await fs.realpath(path.dirname(full))
+    const root = await fs.realpath(this.root)
+    if (full !== this.root && real !== root && !real.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) {
+      throw new Error('This is a link to another folder.')
+    }
+    if (stat.isSymbolicLink()) throw new Error('This is a link to another folder.')
+    return full
+  }
+
+  private async free(parent: string, name: string): Promise<string> {
+    const problem = nameProblem(name)
+    if (problem) throw new Error(problem)
+    const full = path.join(parent, name)
+    if (await fs.lstat(full).catch(() => null)) throw new Error(`There is already something named “${name}” here.`)
+    return full
+  }
+
+  /** Returns the new folder as the board names it. */
+  async newFolder(parent: string, name: string): Promise<string> {
+    const full = await this.free(await this.locate({ folder: parent }), name)
+    await fs.mkdir(full)
+    this.emptyDirs.add(full)
+    if (process.platform === 'linux') this.watchDir(full, false)
+    return this.onBoard(full)
+  }
+
+  async newFile(parent: string, name: string): Promise<LoadedFile> {
+    const full = await this.free(await this.locate({ folder: parent }), name)
+    if (!isWanted(this.relative(full))) throw new Error(`CanvasCode shows files ending in ${KINDS}`)
+    await fs.writeFile(full, '', { flag: 'wx' })
+    const file = await this.reload(full)
+    if (!file) throw new Error('The new file could not be read.')
+    return file
+  }
+
+  /** Give a file or folder another name, where it is. */
+  async rename(entry: Entry, name: string): Promise<Moved> {
+    const from = await this.locate(entry)
+    if (from === this.root) throw new Error('The opened folder cannot be renamed here.')
+    const isFolder = !('path' in entry)
+    const to = path.join(path.dirname(from), name)
+    if (to === from) return { files: [], folder: null }
+    // Only the case of letters, on a disk that takes both for the same.
+    const same = from.toLowerCase() === to.toLowerCase() && (await this.sameFile(from, to))
+    if (!same) await this.free(path.dirname(from), name)
+    else if (nameProblem(name)) throw new Error(nameProblem(name)!)
+    if (!isFolder && !isWanted(this.relative(to))) throw new Error(`CanvasCode shows files ending in ${KINDS}`)
+
+    await fs.rename(from, to)
+    // Before the watcher looks: to it, nothing has happened.
+    const inside = (full: string) => full === from || full.startsWith(from + path.sep)
+    const moved = [...this.known].filter(([full]) => inside(full))
+    const place = (full: string) => to + full.slice(from.length)
+    for (const [full, version] of moved) {
+      this.known.delete(full)
+      this.known.set(place(full), version)
+    }
+    for (const dir of [...this.emptyDirs].filter(inside)) {
+      this.emptyDirs.delete(dir)
+      this.emptyDirs.add(place(dir))
+    }
+    if (process.platform === 'linux') {
+      for (const [dir, watcher] of [...this.watchers].filter(([dir]) => inside(dir))) {
+        watcher.close()
+        this.watchers.delete(dir)
+        this.watchDir(place(dir), false)
+      }
+    }
+    const files: Moved['files'] = []
+    for (const result of await mapLimit(moved, async ([full]) => ({ from: full, file: await this.read(this.relative(place(full))) }))) {
+      if (typeof result.file === 'object') files.push({ from: result.from, file: result.file })
+    }
+    return { files, folder: isFolder ? { from: this.onBoard(from), to: this.onBoard(to) } : null }
+  }
+
+  private async sameFile(a: string, b: string): Promise<boolean> {
+    const [one, two] = await Promise.all([a, b].map((file) => fs.lstat(file, { bigint: true }).catch(() => null)))
+    return !!one && !!two && one.ino === two.ino && one.dev === two.dev
+  }
+
+  /** Take note of what was just moved to the trash, rather than wait to notice it. */
+  async forget(full: string): Promise<WorkspaceChanges & { emptied: string | null }> {
+    const inside = (file: string) => file === full || file.startsWith(full + path.sep)
+    const removed = [...this.known.keys()].filter(inside)
+    for (const file of removed) this.known.delete(file)
+    const dirs = [...this.emptyDirs].filter(inside)
+    for (const dir of dirs) this.emptyDirs.delete(dir)
+    for (const [dir, watcher] of [...this.watchers].filter(([dir]) => dir !== this.root && inside(dir))) {
+      watcher.close()
+      this.watchers.delete(dir)
+    }
+    // Its folder is still there, and still of use.
+    const parent = path.dirname(full)
+    const empty = parent !== this.root && ![...this.known.keys(), ...this.emptyDirs].some((file) => file.startsWith(parent + path.sep))
+    if (empty) this.emptyDirs.add(parent)
+    return { changed: [], removed, removedFolders: dirs.map(this.onBoard), emptied: empty ? this.onBoard(parent) : null }
+  }
+
+  // --- How the canvas was left --------------------------------------------------
+
+  /** Null when something else is in the place of the app's own folder, such as a link. */
+  private ownFolder(make: boolean): string | null {
+    const folder = path.join(this.root, OWN_FOLDER)
+    const stat = fsSync.lstatSync(folder, { throwIfNoEntry: false })
+    if (stat) return stat.isDirectory() ? folder : null
+    if (!make) return null
+    fsSync.mkdirSync(folder)
+    // Personal, and different with every look at the board. Whoever wants to share it deletes this file.
+    fsSync.writeFileSync(path.join(folder, '.gitignore'), '*\n')
+    return folder
+  }
+
+  private async readSession(): Promise<string | null> {
+    try {
+      const file = path.join(this.ownFolder(false) ?? '', SESSION_FILE)
+      const stat = await fs.lstat(file)
+      return path.isAbsolute(file) && stat.isFile() && stat.size <= MAX_SESSION ? await fs.readFile(file, 'utf8') : null
+    } catch {
+      return null
+    }
+  }
+
+  /** At once, also while the app is closing. */
+  saveSession(text: string): void {
+    const folder = this.ownFolder(true)
+    if (!folder || text.length > MAX_SESSION) return
+    const file = path.join(folder, SESSION_FILE)
+    const stat = fsSync.lstatSync(file, { throwIfNoEntry: false })
+    if (stat && !stat.isFile()) return
+    const temporary = `${file}.new`
+    fsSync.rmSync(temporary, { force: true })
+    fsSync.writeFileSync(temporary, text, { flag: 'wx' })
+    // In one step, so a crash leaves the old one or the new one.
+    fsSync.renameSync(temporary, file)
+  }
+
+  /** Folders made earlier that still have nothing to show. */
+  private async findEmpty(session: string | null): Promise<string[]> {
+    let listed: unknown
+    try {
+      listed = (JSON.parse(session ?? 'null') as { folders?: unknown } | null)?.folders
+    } catch {
+      return []
+    }
+    if (!Array.isArray(listed)) return []
+    const found: string[] = []
+    for (const relative of listed.slice(0, 200)) {
+      if (typeof relative !== 'string' || relative.split('/').some((part) => nameProblem(part))) continue
+      const full = await this.locate({ folder: `${this.name}/${relative}` }).catch(() => null)
+      if (!full || !(await fs.lstat(full)).isDirectory()) continue
+      this.emptyDirs.add(full)
+      if (process.platform === 'linux') this.watchDir(full, false)
+      found.push(this.onBoard(full))
+    }
+    return found
   }
 
   close(): void {
