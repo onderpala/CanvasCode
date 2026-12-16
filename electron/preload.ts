@@ -58,7 +58,7 @@ contextBridge.exposeInMainWorld('canvas', {
     resize: (cols: number, rows: number): void => ipcRenderer.send('claude:resize', cols, rows),
     stop: (): void => ipcRenderer.send('claude:stop'),
     /** What to tell Claude about the board with the next message. */
-    setBoard: (board: { selected: string[]; unsaved: string[] }): void => ipcRenderer.send('claude:board', board),
+    setBoard: (board: { selected: string[]; unsaved: string[]; element: string | null }): void => ipcRenderer.send('claude:board', board),
     setFocused: (focused: boolean): void => ipcRenderer.send('claude:focus', focused),
     onEvent: (callback: (event: unknown) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, event: unknown) => callback(event)
@@ -68,6 +68,16 @@ contextBridge.exposeInMainWorld('canvas', {
       }
     },
   },
+  terminal: {
+    /** Null when it started, else what went wrong. */
+    start: (options: { id: number; cols: number; rows: number }) => ipcRenderer.invoke('terminal:start', options),
+    write: (id: number, data: string): void => ipcRenderer.send('terminal:write', id, data),
+    drawn: (id: number, length: number): void => ipcRenderer.send('terminal:drawn', id, length),
+    resize: (id: number, cols: number, rows: number): void => ipcRenderer.send('terminal:resize', id, cols, rows),
+    stop: (id: number) => ipcRenderer.invoke('terminal:stop', id),
+    onEvent: listen('terminal:event'),
+  },
+  openOutside: (url: string): void => ipcRenderer.send('preview:open-outside', url),
   /** Show a file, or open a folder, in the system's file manager. */
   reveal: (target: { path: string } | { folder: string }): Promise<void> =>
     ipcRenderer.invoke('workspace:reveal', target),

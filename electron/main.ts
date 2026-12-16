@@ -6,6 +6,8 @@ import { leaveAppImage } from './appimage'
 import { ClaudeSession, describeBoard, findClaude, suggestMessage } from './claude'
 import { clone, cloneName, Repository, type GitStatus } from './git'
 import { GitHub } from './github'
+import { guardPreview } from './preview'
+import { homeFolder, ShellSession } from './shell'
 import { Workspace, type LoadedFile, type OpenedFolder } from './workspace'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -25,7 +27,29 @@ let workspace: Workspace | null = null
 let unsaved = 0
 let claude: ClaudeSession | null = null
 /** What Claude hears about the board, as last reported by the page. */
-let board = { selected: [] as string[], unsaved: [] as string[] }
+let board = { selected: [] as string[], unsaved: [] as string[], element: null as string | null }
+/** Open terminals, by the number the page gave them. */
+const shells = new Map<number, ShellSession>()
+
+function stopShells(): void {
+  for (const shell of shells.values()) shell.stop()
+  shells.clear()
+}
+
+const runningCommands = () => [...shells.values()].flatMap((shell) => shell.running ?? [])
+
+async function confirmStopCommands(win: BrowserWindow, names: string[]): Promise<boolean> {
+  if (names.length === 0) return true
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'warning',
+    message: names.length === 1 ? `${names[0]} is still running in a terminal.` : `${names.length} commands are still running in terminals.`,
+    detail: names.length === 1 ? 'It will be stopped if you continue.' : `${names.join(', ')} will be stopped if you continue.`,
+    buttons: ['Stop', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+  })
+  return response === 0
+}
 
 function stopClaude(): void {
   claude?.stop()
@@ -57,6 +81,7 @@ async function confirmStopClaude(win: BrowserWindow): Promise<boolean> {
 /** True when it is fine to drop the current board. */
 async function confirmDiscard(win: BrowserWindow): Promise<boolean> {
   if (!(await confirmStopClaude(win))) return false
+  if (!(await confirmStopCommands(win, runningCommands()))) return false
   if (unsaved === 0) return true
   const { response } = await dialog.showMessageBox(win, {
     type: 'warning',
@@ -91,6 +116,7 @@ async function openWorkspace(win: BrowserWindow, folder: string): Promise<Opened
     return opened
   }
   stopClaude()
+  stopShells()
   closeRepository()
   workspace?.close()
   workspace = next
@@ -101,6 +127,7 @@ async function openWorkspace(win: BrowserWindow, folder: string): Promise<Opened
 ipcMain.handle('workspace:close', async (event): Promise<boolean> => {
   if (!(await confirmDiscard(senderWindow(event)))) return false
   stopClaude()
+  stopShells()
   closeRepository()
   workspace?.close()
   workspace = null
@@ -329,7 +356,7 @@ ipcMain.handle(
         context: () => {
           const known = (files: string[]) =>
             files.filter((file) => target.canWrite(file)).map((file) => target.relative(file))
-          return describeBoard(known(board.selected), known(board.unsaved))
+          return describeBoard(known(board.selected), known(board.unsaved), board.element)
         },
       })
     } catch (error) {
@@ -356,6 +383,56 @@ ipcMain.on('claude:board', (_event, next: typeof board) => {
 // On macOS the app's own shortcuts use Cmd, so nothing collides.
 ipcMain.on('claude:focus', (event, focused: boolean) => {
   if (process.platform !== 'darwin') event.sender.setIgnoreMenuShortcuts(!!focused)
+})
+
+// --- Terminals ---------------------------------------------------------------
+
+ipcMain.handle(
+  'terminal:start',
+  (event, { id, cols, rows }: { id: number; cols: number; rows: number }): string | null => {
+    shells.get(id)?.stop()
+    const page = event.sender
+    const report = (message: object) => {
+      if (shells.get(id) === shell && !page.isDestroyed()) page.send('terminal:event', { id, ...message })
+    }
+    let shell: ShellSession
+    try {
+      shell = new ShellSession({
+        cwd: workspace?.root ?? homeFolder(),
+        cols,
+        rows,
+        onData: (data) => report({ type: 'data', data }),
+        onExit: (code) => {
+          report({ type: 'exit', code })
+          if (shells.get(id) === shell) shells.delete(id)
+        },
+      })
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+    shells.set(id, shell)
+    return null
+  },
+)
+ipcMain.on('terminal:write', (_event, id: number, data: string) => shells.get(id)?.write(String(data)))
+ipcMain.on('terminal:drawn', (_event, id: number, length: number) => shells.get(id)?.drawn(Number(length)))
+ipcMain.on('terminal:resize', (_event, id: number, cols: number, rows: number) => {
+  if (cols > 0 && rows > 0) shells.get(id)?.resize(Math.floor(cols), Math.floor(rows))
+})
+/** End a terminal. False when a command runs in it and the user wants to keep that. */
+ipcMain.handle('terminal:stop', async (event, id: number): Promise<boolean> => {
+  const shell = shells.get(id)
+  if (!shell) return true
+  const { running } = shell
+  if (running && !(await confirmStopCommands(senderWindow(event), [running]))) return false
+  shell.stop()
+  if (shells.get(id) === shell) shells.delete(id)
+  return true
+})
+
+/** Show a web page in the user's browser. */
+ipcMain.on('preview:open-outside', (_event, url: string) => {
+  if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
 })
 
 ipcMain.handle('workspace:reveal', async (_event, target: { path?: string; folder?: string }) => {
@@ -425,6 +502,9 @@ function buildMenu(win: BrowserWindow): void {
         },
         { label: 'Git', accelerator: 'CmdOrCtrl+Shift+G', click: sendAction(win, 'toggle-git') },
         { label: 'Claude Code', accelerator: 'CmdOrCtrl+J', click: sendAction(win, 'toggle-claude') },
+        { label: 'Terminal', accelerator: 'CmdOrCtrl+T', click: sendAction(win, 'toggle-terminal') },
+        { label: 'New Terminal', accelerator: 'CmdOrCtrl+Shift+T', click: sendAction(win, 'new-terminal') },
+        { label: 'Web Preview', accelerator: 'CmdOrCtrl+Shift+B', click: sendAction(win, 'toggle-preview') },
         {
           label: 'Plugins',
           accelerator: 'CmdOrCtrl+Shift+P',
@@ -451,7 +531,8 @@ function buildMenu(win: BrowserWindow): void {
         { label: 'Overlay', click: sendAction(win, 'mode-overlay') },
         { type: 'separator' },
         { role: 'toggleDevTools' },
-        { role: 'reload' },
+        // The page decides: with the web preview in use, the preview is what reloads.
+        { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: sendAction(win, 'reload') },
       ],
     },
     {
@@ -496,8 +577,11 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.mjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      // For the web preview; see guardPreview.
+      webviewTag: true,
     },
   })
+  guardPreview(win)
 
   // Never shown on Windows and Linux, but it has to exist: its accelerators are
   // the app's keyboard shortcuts.
@@ -510,11 +594,13 @@ function createWindow() {
   win.webContents.on('did-finish-load', reportMaximized)
 
   win.on('close', (event) => {
-    if (claude?.busy) {
+    const commands = runningCommands()
+    if (claude?.busy || commands.length > 0) {
       event.preventDefault()
-      void confirmStopClaude(win).then((stop) => {
+      void (async () => (await confirmStopClaude(win)) && (await confirmStopCommands(win, commands)))().then((stop) => {
         if (!stop) return
         stopClaude()
+        stopShells()
         // Comes back here for unsaved files.
         win.close()
       })
@@ -537,12 +623,16 @@ function createWindow() {
         if (response === 1) win.destroy()
       })
   })
-  win.on('closed', stopClaude)
+  win.on('closed', () => {
+    stopClaude()
+    stopShells()
+  })
   // A reload starts over with the sample board.
   win.webContents.on('did-start-navigation', (details) => {
     if (!details.isMainFrame || details.isSameDocument) return
     unsaved = 0
     stopClaude()
+    stopShells()
     closeRepository()
     win.webContents.setIgnoreMenuShortcuts(false)
     workspace?.close()

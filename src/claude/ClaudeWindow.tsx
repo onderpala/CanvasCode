@@ -1,22 +1,23 @@
 import { useEffect, useRef } from 'react'
+import { usePreview } from '../preview/preview'
 import { claudeTerminal, useClaude } from './session'
-
-export const CLAUDE_WINDOW = 'claude'
 
 interface ClaudeWindowProps {
   /** The opened folder, or null on the sample board. */
   folder: string | null
   selectedCount: number
   onOpenFolder: () => void
+  onCanvas: boolean
 }
 
-export function ClaudeWindow({ folder, selectedCount, onOpenFolder }: ClaudeWindowProps) {
+export function ClaudeWindow({ folder, selectedCount, onOpenFolder, onCanvas }: ClaudeWindowProps) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const status = useClaude((s) => s.status)
   const message = useClaude((s) => s.message)
   const follow = useClaude((s) => s.follow)
 
-  useEffect(() => claudeTerminal().mount(hostRef.current!), [])
+  useEffect(() => claudeTerminal().mount(hostRef.current!, onCanvas), [onCanvas])
+  const element = usePreview((p) => p.picked !== null)
   useEffect(() => {
     if (folder && status === 'off') void claudeTerminal().start(false)
   }, [folder, status])
@@ -67,9 +68,7 @@ export function ClaudeWindow({ folder, selectedCount, onOpenFolder }: ClaudeWind
         ) : (
           <>
             <span className="claude__note">
-              {selectedCount === 0
-                ? 'Select cards to point Claude to them'
-                : `${selectedCount.toLocaleString('en')} selected ${selectedCount === 1 ? 'file goes' : 'files go'} with your message`}
+              {attachedNote(selectedCount, element)}
             </span>
             <label className="claude__follow" title="Move the canvas to the file Claude is editing">
               <input
@@ -84,6 +83,15 @@ export function ClaudeWindow({ folder, selectedCount, onOpenFolder }: ClaudeWind
       </div>
     </div>
   )
+}
+
+function attachedNote(files: number, element: boolean): string {
+  if (files === 0 && !element) return 'Select cards to point Claude to them'
+  const parts = [
+    ...(files > 0 ? [`${files.toLocaleString('en')} selected ${files === 1 ? 'file' : 'files'}`] : []),
+    ...(element ? ['the picked element'] : []),
+  ]
+  return `${parts.join(' and ').replace(/^t/, 'T')} ${files > 1 || parts.length > 1 ? 'go' : 'goes'} with your message`
 }
 
 const ACTIVITY = { idle: 'Ready', working: 'Working…', waiting: 'Waiting for you' } as const

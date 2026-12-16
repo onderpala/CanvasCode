@@ -32,12 +32,12 @@ import type { AppAction } from './ui/actions'
 import { ContextMenu, type ContextMenuState } from './ui/ContextMenu'
 import {
   boardMenu,
-  claudeMenu,
   dockItems,
   filesMenu,
   folderMenu,
-  reviewMenu,
+  panelMenu,
   panelsMenu,
+  reviewMenu,
   textMenu,
   type BoardOps,
   type TextCommand,
@@ -68,15 +68,27 @@ import { firstPlacement, floatAt, type Placement, type Side } from './screen/pla
 import { firstNewLine, recordDiskChanges } from './changes/changes'
 import { startHighlights } from './changes/highlights'
 import { REVIEW_WINDOW, ReviewWindow } from './changes/ReviewWindow'
-import { CLAUDE_WINDOW, ClaudeStatus, ClaudeWindow } from './claude/ClaudeWindow'
+import { ClaudeStatus, ClaudeWindow } from './claude/ClaudeWindow'
 import { claudeTerminal, noteDiskChange, resetClaude, stopClaude, useClaude, type ClaudeEvent, type ClaudeStart } from './claude/session'
+import { CanvasPanels, type PanelView } from './panels/CanvasPanels'
+import { around, besideBoard, settle as settlePanelsBeside } from './panels/geometry'
+import {
+  activatePanel, addTerminal, canvasPanels, CLAUDE_PANEL, dropTerminals, front, getPanel, PREVIEW_PANEL, raisePanel,
+  removePanel, updatePanel, usePanels, WIDE_DOCK, type Panel,
+} from './panels/panels'
+import { describePicked } from './preview/picker'
+import { openInPreview, usePreview } from './preview/preview'
+import { PreviewWindow, reloadFocusedPreview } from './preview/PreviewWindow'
+import { endTerminal, terminalView } from './terminal/terminals'
+import { ServerButton, TerminalWindow } from './terminal/TerminalWindow'
+import { DEFAULT_SIZE, fitSize, type CardSize } from './canvas/fitSize'
 import { refreshGitSoon, resetGit, startGit, type GitBridge, type GitHubBridge } from './git/git'
 import { GitHubDialog } from './git/GitHubDialog'
 import { compareWithCommit, GIT_WINDOW, GitWindow } from './git/GitWindow'
 import { languageColor } from './canvas/languages'
 import { MiniMapCanvas } from './canvas/MiniMapCanvas'
 import { FolderRegions } from './canvas/FolderRegions'
-import { computeFolderRegions, findFreeSpot, folderHues, type FolderRegion } from './canvas/folders'
+import { computeFolderRegions, FILE_GAP, findFreeSpot, folderHues, type FolderRegion } from './canvas/folders'
 import { hiddenIds, NO_RULES, onlyShowing, withHidden, type HideRules, type Target } from './canvas/visibility'
 import { nodeAt, nodeHeight, nodeWidth, useBoard } from './canvas/board'
 import { byPath, layoutNodes, placeByFolder, placeReturning, toItem } from './canvas/placeByFolder'
@@ -98,10 +110,19 @@ interface CanvasBridge {
     write: (data: string) => void
     resize: (cols: number, rows: number) => void
     stop: () => void
-    setBoard: (board: { selected: string[]; unsaved: string[] }) => void
+    setBoard: (board: { selected: string[]; unsaved: string[]; element: string | null }) => void
     setFocused: (focused: boolean) => void
     onEvent: (callback: (event: ClaudeEvent) => void) => () => void
   }
+  terminal: {
+    start: (options: { id: number; cols: number; rows: number }) => Promise<string | null>
+    write: (id: number, data: string) => void
+    drawn: (id: number, length: number) => void
+    resize: (id: number, cols: number, rows: number) => void
+    stop: (id: number) => Promise<boolean>
+    onEvent: (callback: (event: unknown) => void) => () => void
+  }
+  openOutside: (url: string) => void
   openFolder: () => Promise<OpenedFolder | null>
   closeFolder: () => Promise<boolean>
   saveFile: (file: { path: string; content: string; mtimeMs: number }) => Promise<SaveResult>
@@ -129,21 +150,16 @@ interface Attached {
 
 const NOTHING_ATTACHED: Attached[] = []
 const DOCK_WIDTH = 440
-/** Wide enough for about 80 characters of terminal. */
-const CLAUDE_WIDTH = 660
 const GIT_WIDTH = 380
 const GIT_PLACEMENT: Placement = {
   x: 24, y: 24, fromRight: false, fromBottom: false, width: GIT_WIDTH, height: 560, dock: 'left',
 }
 const GIT_ACCENT = '#8b9ab4'
-const CLAUDE_PLACEMENT: Placement = {
-  x: 24, y: 24, fromRight: true, fromBottom: true, width: CLAUDE_WIDTH, height: 520, dock: 'right',
-}
+const PANEL_PLUGINS = { claude: 'claude-code', terminal: 'terminal', preview: 'web-preview' } as const
 /** Following Claude's edits pauses this long after the user moves the canvas. */
 const FOLLOW_PAUSE_MS = 4000
 /** Longer than the move to a card, and the wait for its editor. */
 const REVEAL_DELAY_MS = 700
-const CLAUDE_ACCENT = '#d97757'
 const CHANGE_ACCENT = '#f0a23a'
 
 /** Files that are in the project but not on the canvas. */
@@ -161,8 +177,16 @@ let fileSeq = 0
 
 /** Canvas node for a file on disk, not yet placed. */
 function fileItem({ mtimeMs: _, ...file }: LoadedFile): { id: string; data: FileNodeType['data'] } {
-  return { id: `file-${fileSeq++}`, data: { ...file, width: 440, height: 320 } }
+  return { id: `file-${fileSeq++}`, data: { ...file, ...newCardSize(file.content) } }
 }
+
+const newCardSize = (text: string): CardSize =>
+  useApp.getState().plugins['fit-cards'] ? fitSize(text, editorPool.metrics()) : DEFAULT_SIZE
+
+/** The measured size too, or the card keeps its old one until it is measured again. */
+const withSize = (node: FileNodeType, { width, height }: CardSize): FileNodeType => ({
+  ...node, width, height, measured: { width, height }, data: { ...node.data, width, height },
+})
 
 /** The board after files were edited, added or deleted by another program. */
 function applyChanges(
@@ -333,7 +357,16 @@ export default function App() {
   /** Frame the whole board, folder outlines included (fitView only knows nodes). */
   const fitBoard = useCallback((board: FileNodeType[], duration = 250) => {
     const [root] = computeFolderRegions(board.map(toItem), new Map())
-    if (root) void flowRef.current?.fitBounds(root, { padding: FIT_PADDING, duration })
+    const all = around([...(root ? [root] : []), ...canvasPanels().map((p) => p.rect)])
+    if (all) void flowRef.current?.fitBounds(all, { padding: FIT_PADDING, duration })
+  }, [])
+
+  /** Make way for files that were laid out again. */
+  const settlePanels = useCallback((board: FileNodeType[]) => {
+    const [root] = computeFolderRegions(board.map(toItem), new Map())
+    const { panels } = usePanels.getState()
+    const moved = new Map(settlePanelsBeside(panels.filter((p) => p.onCanvas), root ?? null).map((p) => [p.id, p]))
+    if (moved.size > 0) usePanels.setState({ panels: panels.map((p) => moved.get(p.id) ?? p) })
   }, [])
 
   const focusRegion = useCallback((region: FolderRegion) => {
@@ -412,9 +445,11 @@ export default function App() {
       setAttached(NOTHING_ATTACHED)
       setNodes(board)
       setEdges([])
+      beforeFitRef.current = new Map()
+      settlePanels(board)
       fitBoard(board)
     },
-    [setNodes, setEdges, fitBoard],
+    [setNodes, setEdges, fitBoard, settlePanels],
   )
 
   const showFolder = useCallback(
@@ -430,6 +465,7 @@ export default function App() {
       clearPreviewSnapshots()
       trackFolder(opened.files)
       resetClaude()
+      dropTerminals()
       resetGit()
       setFolder(opened.name)
       const board = placeByFolder(opened.files.sort(byPath).map(fileItem))
@@ -462,9 +498,10 @@ export default function App() {
     clearPreviewSnapshots()
     trackFolder([])
     resetClaude()
+    dropTerminals()
     resetGit()
     setFolder(null)
-    startBoard(generateNodes())
+    startBoard(placeByFolder(generateNodes().map(({ id, data }) => ({ id, data: { ...data, ...newCardSize(data.content) } }))))
     setTotalFiles(0)
     useApp.getState().notify(null)
   }, [startBoard])
@@ -518,14 +555,40 @@ export default function App() {
     else useApp.getState().notify('The sample board is not saved anywhere. Open a folder to edit real files.')
   }, [])
 
-  /** Put every visible file back in its folder's grid, without changing sizes. */
+  /** Sizes from before the cards were fitted to their files, by path. */
+  const beforeFitRef = useRef(new Map<string, CardSize>())
+  const fitOn = !!plugins['fit-cards']
+
+  /** Put every visible file back in its folder's grid. Sizes stay, unless cards are fitted to their files. */
   const tidy = useCallback(() => {
+    if (useApp.getState().plugins['fit-cards']) {
+      const metrics = editorPool.metrics()
+      const before = beforeFitRef.current
+      nodesRef.current = nodesRef.current.map((n) => {
+        const { path, content, width, height } = n.data
+        if (!before.has(path)) before.set(path, { width, height })
+        return withSize(n, fitSize(peekModel(path)?.getValue() ?? content, metrics))
+      })
+    }
     const positions = layoutNodes(visibleNow())
     layoutRef.current = { positions, unplaced: new Set(offRef.current) }
     nodesRef.current = nodesRef.current.map((n) => ({ ...n, position: positions.get(n.id) ?? n.position }))
     setNodes(nodesRef.current)
+    settlePanels(visibleNow())
     fitBoard(visibleNow())
-  }, [setNodes, fitBoard, visibleNow])
+  }, [setNodes, fitBoard, visibleNow, settlePanels])
+
+  const fittedRef = useRef(false)
+  useEffect(() => {
+    if (fittedRef.current === fitOn) return
+    fittedRef.current = fitOn
+    if (!fitOn) {
+      const before = beforeFitRef.current
+      nodesRef.current = nodesRef.current.map((n) => withSize(n, before.get(n.data.path) ?? DEFAULT_SIZE))
+      beforeFitRef.current = new Map()
+    }
+    tidy()
+  }, [fitOn, tidy])
 
   const selfTest = useCallback(() => {
     const { mode, zoom, settledZoom, setSelfTest, showStats, toggleStats } = useApp.getState()
@@ -534,26 +597,112 @@ export default function App() {
     setSelfTest(runHitTest(mode, zoom, settledZoom))
   }, [])
 
+  /** When the user, or a command of theirs, last moved the canvas. */
+  const movedAtRef = useRef(0)
+
   // --- Windows attached to the screen ----------------------------------------
   const workAreaRef = useRef<HTMLDivElement | null>(null)
-  const topRef = useRef(0)
   const [dockWidths, setDockWidths] = useState<Record<Side, number>>({ left: DOCK_WIDTH, right: DOCK_WIDTH })
   const setDockWidth = useCallback(
     (side: Side, width: number) => setDockWidths((widths) => ({ ...widths, [side]: width })),
     [],
   )
-  const [claude, setClaude] = useState({ open: false, placement: CLAUDE_PLACEMENT, z: 0 })
-  const claudeOpen = claude.open && !!plugins['claude-code']
-  const toggleClaude = useCallback(() => {
-    setClaude((c) => ({ ...c, open: !c.open, z: c.open ? c.z : ++topRef.current }))
-  }, [])
+  const panels = usePanels((s) => s.panels)
+  const isOn = (panel: Panel) => !!plugins[PANEL_PLUGINS[panel.kind]]
+  const shownPanels = panels.filter((p) => p.open && isOn(p))
+  const claudeOpen = shownPanels.some((p) => p.kind === 'claude')
+  const rightWide = shownPanels.some((p) => !p.onCanvas && p.placement.dock === 'right')
   useEffect(() => {
-    if (!claudeOpen) return
-    setDockWidths((widths) =>
-      widths.right === DOCK_WIDTH ? { ...widths, right: CLAUDE_WIDTH } : widths,
-    )
-    claudeTerminal().focus()
-  }, [claudeOpen])
+    if (rightWide) setDockWidths((widths) => (widths.right === DOCK_WIDTH ? { ...widths, right: WIDE_DOCK } : widths))
+  }, [rightWide])
+
+  /** Put a panel in front of the user, wherever it is. */
+  const showPanel = useCallback((id: string) => {
+    updatePanel(id, { open: true })
+    const panel = getPanel(id)
+    const inst = flowRef.current
+    if (!panel) return
+    if (panel.onCanvas && inst) {
+      const view = document.querySelector('.canvas-wrap')!.getBoundingClientRect()
+      const { x, y, width, height } = panel.rect
+      const zoom = Math.min(1, (view.width / width) * 0.9, (view.height / height) * 0.9)
+      movedAtRef.current = Date.now()
+      void inst.setCenter(x + width / 2, y + height / 2, { zoom, duration: 300 })
+      activatePanel(id)
+      return
+    }
+    raisePanel(id)
+    // Once it is in the page.
+    window.setTimeout(() => {
+      if (panel.kind === 'claude') claudeTerminal().focus()
+      else if (panel.kind === 'terminal') terminalView(panel.number!)?.focus()
+    })
+  }, [])
+
+  const closePanel = useCallback(async (id: string) => {
+    const panel = getPanel(id)
+    if (!panel) return
+    if (panel.kind === 'terminal') {
+      if (await endTerminal(panel.number!)) removePanel(id)
+    } else updatePanel(id, { open: false })
+    activatePanel(null)
+  }, [])
+
+  const togglePanel = useCallback(
+    (id: string) => {
+      if (getPanel(id)?.open) void closePanel(id)
+      else showPanel(id)
+    },
+    [closePanel, showPanel],
+  )
+
+  const newTerminal = useCallback(() => showPanel(addTerminal().id), [showPanel])
+
+  /** All terminals at once; what runs in them goes on while they are hidden. */
+  const toggleTerminals = useCallback(() => {
+    const terminals = usePanels.getState().panels.filter((p) => p.kind === 'terminal')
+    if (terminals.length === 0) return newTerminal()
+    const open = !terminals.some((p) => p.open)
+    for (const { id } of terminals) updatePanel(id, { open })
+    if (open) showPanel(terminals[terminals.length - 1].id)
+  }, [newTerminal, showPanel])
+
+  const toCanvas = useCallback(
+    (id: string) => {
+      const panel = getPanel(id)
+      const inst = flowRef.current
+      if (!panel || !inst) return
+      if (!panel.placed) {
+        const view = document.querySelector('.canvas-wrap')!.getBoundingClientRect()
+        const near = inst.screenToFlowPosition({ x: view.x + view.width / 2, y: view.y + view.height / 2 }, { snapToGrid: false })
+        const [root] = computeFolderRegions(visibleNow().map(toItem), new Map())
+        const others = canvasPanels().map((p) => p.rect)
+        updatePanel(id, { placed: true, rect: besideBoard(root ?? null, others, panel.rect, near) })
+      }
+      updatePanel(id, { onCanvas: true })
+      // After the canvas has taken the room of the window that was docked.
+      requestAnimationFrame(() => requestAnimationFrame(() => showPanel(id)))
+    },
+    [showPanel, visibleNow],
+  )
+
+  const toScreen = useCallback(
+    (id: string) => {
+      updatePanel(id, { onCanvas: false })
+      activatePanel(null)
+      showPanel(id)
+    },
+    [showPanel],
+  )
+
+  const preview = useCallback(
+    (url: string) => {
+      openInPreview(url)
+      showPanel(PREVIEW_PANEL)
+    },
+    [showPanel],
+  )
+
   useEffect(() => {
     if (!plugins['claude-code'] && useClaude.getState().status !== 'off') stopClaude()
   }, [plugins])
@@ -572,7 +721,7 @@ export default function App() {
         path,
         placement: r.placement ?? floatAt(centred, area),
         // Stepping to another file in the open window is no reason to raise it.
-        z: r.path === null ? ++topRef.current : r.z,
+        z: r.path === null ? ++front.current : r.z,
       }
     })
   }, [])
@@ -582,28 +731,28 @@ export default function App() {
   const openGitHub = useCallback(() => setGitHubOpen(true), [])
   const closeGitHub = useCallback(() => setGitHubOpen(false), [])
   const toggleGit = useCallback(() => {
-    setGitWindow((g) => ({ ...g, open: !g.open, z: g.open ? g.z : ++topRef.current }))
+    setGitWindow((g) => ({ ...g, open: !g.open, z: g.open ? g.z : ++front.current }))
     setDockWidths((widths) => (widths.left === DOCK_WIDTH ? { ...widths, left: GIT_WIDTH } : widths))
   }, [])
   useEffect(startGit, [])
 
   const raise = useCallback((id: string) => {
     if (id === GIT_WINDOW) {
-      setGitWindow((g) => (g.z === topRef.current ? g : { ...g, z: ++topRef.current }))
+      setGitWindow((g) => (g.z === front.current ? g : { ...g, z: ++front.current }))
       return
     }
     if (id === REVIEW_WINDOW) {
-      setReview((r) => (r.z === topRef.current ? r : { ...r, z: ++topRef.current }))
+      setReview((r) => (r.z === front.current ? r : { ...r, z: ++front.current }))
       return
     }
-    if (id === CLAUDE_WINDOW) {
-      setClaude((c) => (c.z === topRef.current ? c : { ...c, z: ++topRef.current }))
+    if (getPanel(id)) {
+      raisePanel(id)
       return
     }
     setAttached((list) => {
       const window = list.find((a) => a.id === id)
-      if (!window || window.z === topRef.current) return list
-      const z = ++topRef.current
+      if (!window || window.z === front.current) return list
+      const z = ++front.current
       return list.map((a) => (a === window ? { ...a, z } : a))
     })
   }, [])
@@ -619,12 +768,11 @@ export default function App() {
     if (file && offRef.current.has(id)) setHidden([{ kind: 'file', file }], false)
     const node = nodesRef.current.find((n) => n.id === id)
     if (!inst || !node) return
-    const centreX = node.position.x + node.data.width / 2
-    const centreY = node.position.y + node.data.height / 2
-    void inst.setCenter(centreX, centreY, {
-      zoom: Math.max(inst.getZoom(), 0.8),
-      duration: 300,
-    })
+    const zoom = Math.max(inst.getZoom(), 0.8)
+    // Of a card too tall for the view, the start of the file rather than its middle.
+    const room = document.querySelector('.canvas-wrap')!.clientHeight / zoom
+    const centreY = node.position.y + Math.min(node.data.height / 2, room / 2 - FILE_GAP)
+    void inst.setCenter(node.position.x + node.data.width / 2, centreY, { zoom, duration: 300 })
     setNodes((nds) =>
       nds.map((n) => (!!n.selected === (n.id === id) ? n : { ...n, selected: n.id === id })),
     )
@@ -644,7 +792,7 @@ export default function App() {
         : { x: x - area.x, y: y - area.y, width: nodeWidth(node) * zoom, height: nodeHeight(node) * zoom }
       applyRules(rulesRef.current, [
         ...windows,
-        { id, placement: firstPlacement(card, area, windows.length), z: ++topRef.current },
+        { id, placement: firstPlacement(card, area, windows.length), z: ++front.current },
       ])
     },
     [applyRules],
@@ -679,7 +827,7 @@ export default function App() {
 
   const place = useCallback(
     (id: string, placement: Placement) => {
-      if (id === CLAUDE_WINDOW) setClaude((c) => ({ ...c, placement }))
+      if (getPanel(id)) updatePanel(id, { placement })
       else if (id === REVIEW_WINDOW) setReview((r) => ({ ...r, placement }))
       else if (id === GIT_WINDOW) setGitWindow((g) => ({ ...g, placement }))
       else setAttached((list) => list.map((a) => (a.id === id ? { ...a, placement } : a)))
@@ -688,8 +836,9 @@ export default function App() {
   )
   const dock = useCallback(
     (id: string, side: Side | null) => {
-      if (id === CLAUDE_WINDOW) {
-        setClaude((c) => ({ ...c, placement: { ...c.placement, dock: side } }))
+      const panel = getPanel(id)
+      if (panel) {
+        updatePanel(id, { placement: { ...panel.placement, dock: side } })
         return
       }
       if (id === GIT_WINDOW) {
@@ -710,7 +859,6 @@ export default function App() {
   // --- Claude's edits -------------------------------------------------------
   const touched = useClaude((s) => s.touched)
   const followedRef = useRef(0)
-  const movedAtRef = useRef(0)
   const pauseFollowing = useCallback(() => {
     movedAtRef.current = Date.now()
   }, [])
@@ -758,13 +906,15 @@ export default function App() {
   const selected = nodes.filter((n) => n.selected)
   const selectedId = selected.length === 1 ? selected[0].id : null
   const unsaved = useApp((s) => s.unsaved)
+  const picked = usePreview((s) => s.picked)
   const selectedPaths = selected.map((n) => n.data.path).join('\0')
   useEffect(() => {
     window.canvas?.claude.setBoard({
       selected: selectedPaths ? selectedPaths.split('\0') : [],
       unsaved: Object.keys(unsaved),
+      element: picked && describePicked(picked.url, picked.element),
     })
-  }, [selectedPaths, unsaved])
+  }, [selectedPaths, unsaved, picked])
 
   const setNodeSize = useCallback(
     (id: string, width: number, height: number) => {
@@ -840,7 +990,19 @@ export default function App() {
           if (window.canvas) openGitHub()
           break
         case 'toggle-claude':
-          if (store.plugins['claude-code']) toggleClaude()
+          if (store.plugins['claude-code']) togglePanel(CLAUDE_PANEL)
+          break
+        case 'toggle-terminal':
+          if (window.canvas && store.plugins.terminal) toggleTerminals()
+          break
+        case 'new-terminal':
+          if (window.canvas && store.plugins.terminal) newTerminal()
+          break
+        case 'toggle-preview':
+          if (window.canvas && store.plugins['web-preview']) togglePanel(PREVIEW_PANEL)
+          break
+        case 'reload':
+          if (!reloadFocusedPreview()) window.location.reload()
           break
         case 'toggle-plugins':
           store.togglePluginsPanel()
@@ -880,7 +1042,7 @@ export default function App() {
           break
       }
     },
-    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow, attach, toggleClaude, toggleGit, openGitHub],
+    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow, attach, togglePanel, toggleTerminals, newTerminal, toggleGit, openGitHub],
   )
 
   // --- Right-click menus ----------------------------------------------------
@@ -914,8 +1076,13 @@ export default function App() {
       open(file ? filesMenu([file], ops) : folderMenu(key.slice(2), ops))
       return
     }
-    if (target.closest(`.screen-window[data-window="${CLAUDE_WINDOW}"]`)) {
-      return open(claudeMenu(claude.placement.dock, ops, CLAUDE_WINDOW))
+    const panelId =
+      target.closest<HTMLElement>('.canvas-panel')?.dataset.panel ??
+      target.closest<HTMLElement>('.screen-window')?.dataset.window
+    const panel = panelId ? getPanel(panelId) : undefined
+    if (panel) {
+      if (target.closest('input')) return open([textMenu()])
+      return open(panelMenu(panel, { ...ops, toCanvas, toScreen, close: (id) => void closePanel(id) }))
     }
     if (target.closest(`.screen-window[data-window="${GIT_WINDOW}"]`) && !target.closest('textarea, input')) {
       return open([dockItems(gitWindow.placement.dock, ops, GIT_WINDOW)])
@@ -1064,7 +1231,7 @@ export default function App() {
       accent: GIT_ACCENT,
       placement: gitWindow.placement,
       z: gitWindow.z,
-      closable: true,
+      closable: 'Hide',
       content: (
         <GitWindow
           folder={folder}
@@ -1082,32 +1249,46 @@ export default function App() {
       accent: CHANGE_ACCENT,
       placement: review.placement,
       z: review.z,
-      closable: true,
+      closable: 'Hide',
       content: <ReviewWindow path={review.path} onShow={showReview} onLocate={openPath} />,
     })
   }
-  if (claudeOpen) {
+  const panelView = (panel: Panel): PanelView => {
+    switch (panel.kind) {
+      case 'claude':
+        return {
+          status: <ClaudeStatus label />,
+          content: (
+            <ClaudeWindow
+              folder={folder}
+              selectedCount={folder ? selected.length : 0}
+              onOpenFolder={() => void openFolder()}
+              onCanvas={panel.onCanvas}
+            />
+          ),
+        }
+      case 'terminal':
+        return {
+          status: plugins['web-preview'] && <ServerButton id={panel.number!} onOpen={preview} />,
+          content: <TerminalWindow id={panel.number!} onCanvas={panel.onCanvas} />,
+        }
+      case 'preview':
+        return { content: <PreviewWindow claudeOn={!!plugins['claude-code']} /> }
+    }
+  }
+  for (const panel of shownPanels) {
+    if (panel.onCanvas) continue
     windows.push({
-      id: CLAUDE_WINDOW,
-      title: 'Claude Code',
-      accent: CLAUDE_ACCENT,
-      placement: claude.placement,
-      z: claude.z,
-      closable: true,
-      status: <ClaudeStatus label />,
-      content: (
-        <ClaudeWindow
-          folder={folder}
-          selectedCount={folder ? selected.length : 0}
-          onOpenFolder={() => void openFolder()}
-        />
-      ),
+      ...panel,
+      ...panelView(panel),
+      closable: panel.kind === 'terminal' ? 'Close' : 'Hide',
+      onCanvas: () => toCanvas(panel.id),
     })
   }
 
   return (
     <div className="app" onContextMenu={onContextMenu}>
-      <AppMenuBar onAction={runAction} selectedCount={selected.length} hiddenCount={hidden.size} claudeOpen={claudeOpen} gitOpen={gitWindow.open} />
+      <AppMenuBar onAction={runAction} selectedCount={selected.length} hiddenCount={hidden.size} claudeOpen={claudeOpen} terminalOpen={shownPanels.some((p) => p.kind === 'terminal')} previewOpen={shownPanels.some((p) => p.kind === 'preview')} gitOpen={gitWindow.open} />
       <div className="app__body">
         {explorerOpen && (
           <Explorer
@@ -1176,6 +1357,7 @@ export default function App() {
                 </ControlButton>
               </Controls>
               {minimapOn && <MiniMapCanvas />}
+              <CanvasPanels view={panelView} isOn={isOn} onAttach={toScreen} onClose={(id) => void closePanel(id)} />
               <LodController />
               <OverlayLayer />
             </ReactFlow>
@@ -1205,7 +1387,7 @@ export default function App() {
             onPlace={place}
             onRaise={raise}
             onDetach={(id) => {
-              if (id === CLAUDE_WINDOW) toggleClaude()
+              if (getPanel(id)) void closePanel(id)
               else if (id === REVIEW_WINDOW) showReview(null)
               else if (id === GIT_WINDOW) toggleGit()
               else detach(id)

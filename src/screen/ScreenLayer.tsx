@@ -14,7 +14,9 @@ export interface ScreenWindow {
   /** Shown at the right of the title bar. */
   status?: ReactNode
   /** Not from the canvas: the button closes it instead of returning it there. */
-  closable?: boolean
+  closable?: 'Hide' | 'Close'
+  /** Set for windows that can also be a card on the canvas. */
+  onCanvas?: () => void
 }
 
 interface ScreenLayerProps {
@@ -26,7 +28,7 @@ interface ScreenLayerProps {
   onDetach: (id: string) => void
 }
 
-const HANDLES = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
+export const HANDLES = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
 /** Pointer travel before a press on the title bar counts as a move. */
 const DRAG_THRESHOLD = 4
 /** Dropping a window with the pointer this close to the left or right edge docks it. */
@@ -92,7 +94,7 @@ interface Gesture {
 }
 
 function Window({
-  window: { id, title, mark, accent, placement, z, content, status, closable },
+  window: { id, title, mark, accent, placement, z, content, status, closable, onCanvas },
   layer,
   dockWidth,
   index,
@@ -211,11 +213,16 @@ function Window({
           {title}
         </span>
         {status}
+        {onCanvas && (
+          <button type="button" className="screen-window__detach" title="Move to the canvas" aria-label={`Move ${title} to the canvas`} onClick={onCanvas}>
+            <PinIcon off />
+          </button>
+        )}
         <button
           type="button"
           className="screen-window__detach"
-          title={closable ? 'Hide' : 'Return to the canvas'}
-          aria-label={closable ? `Hide ${title}` : `Return ${title} to the canvas`}
+          title={closable ?? 'Return to the canvas'}
+          aria-label={closable ? `${closable} ${title}` : `Return ${title} to the canvas`}
           onClick={() => onDetach(id)}
         >
           {closable ? <CloseIcon /> : <PinIcon off />}
@@ -229,7 +236,7 @@ function Window({
   )
 }
 
-const CloseIcon = () => (
+export const CloseIcon = () => (
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" aria-hidden>
     <path d="m4 4 8 8M12 4l-8 8" />
   </svg>

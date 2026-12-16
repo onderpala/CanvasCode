@@ -4,6 +4,10 @@ import type { Side } from '../screen/placement'
 import { keepChanges, useChanges } from '../changes/changes'
 import { undoChanges } from '../changes/ChangesPanel'
 import { claudeTerminal, stopClaude, useClaude } from '../claude/session'
+import type { Panel } from '../panels/panels'
+import { usePreview } from '../preview/preview'
+import { openPreviewDevTools } from '../preview/PreviewWindow'
+import { terminalView } from '../terminal/terminals'
 import { isOnDisk, saveFile } from '../workspace'
 import type { Target } from '../canvas/visibility'
 import type { AppAction } from './actions'
@@ -185,18 +189,38 @@ export const reviewMenu = (side: Side | null, ops: BoardOps, id: string): Contex
   dockItems(side, ops, id),
 ]
 
-/** For the Claude Code window, docked on `side` or floating. */
-export function claudeMenu(side: Side | null, ops: Pick<BoardOps, 'dock' | 'run'>, id: string): ContextMenuGroups {
-  const terminal = claudeTerminal()
+export interface PanelOps extends BoardOps {
+  toCanvas: (id: string) => void
+  toScreen: (id: string) => void
+  close: (id: string) => void
+}
+
+/** For Claude Code, a terminal or the web preview. */
+export function panelMenu(panel: Panel, ops: PanelOps): ContextMenuGroups {
+  const { id, kind } = panel
+  const terminal = kind === 'claude' ? claudeTerminal() : kind === 'terminal' ? terminalView(panel.number!) : undefined
+  const { url } = usePreview.getState()
   return [
+    terminal
+      ? [
+          ...(terminal.hasSelection() ? [item('Copy', () => terminal.copy(), { shortcut: 'Ctrl+C' })] : []),
+          item('Paste', () => void terminal.paste(), { shortcut: 'Ctrl+V' }),
+        ]
+      : [],
+    kind === 'preview' && url
+      ? [
+          item('Open in Browser', () => window.canvas?.openOutside(url)),
+          item('Copy Address', () => copyText(url)),
+          item('Open DevTools', openPreviewDevTools),
+        ]
+      : [],
+    panel.onCanvas
+      ? [item('Attach to Screen', () => ops.toScreen(id))]
+      : [item('Move to Canvas', () => ops.toCanvas(id)), ...dockItems(panel.placement.dock, ops, id)],
     [
-      ...(terminal.hasSelection() ? [item('Copy', () => terminal.copy(), { shortcut: 'Ctrl+C' })] : []),
-      item('Paste', () => void terminal.paste(), { shortcut: 'Ctrl+V' }),
-    ],
-    dockItems(side, ops, id),
-    [
-      item('Hide Claude Code', () => ops.run('toggle-claude'), { shortcut: 'Ctrl+J' }),
-      ...(useClaude.getState().status === 'running' ? [item('Start Over', stopClaude)] : []),
+      ...(kind === 'terminal' ? [item('New Terminal', () => ops.run('new-terminal'), { shortcut: 'Ctrl+Shift+T' })] : []),
+      item(kind === 'terminal' ? 'Close Terminal' : `Hide ${panel.title}`, () => ops.close(id)),
+      ...(kind === 'claude' && useClaude.getState().status === 'running' ? [item('Start Over', stopClaude)] : []),
     ],
   ]
 }

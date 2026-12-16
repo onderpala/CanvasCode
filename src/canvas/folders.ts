@@ -45,7 +45,7 @@ export interface FolderTree<T> {
 /** One per top-level branch, cycled. Shared by the board and the Explorer. */
 export const FOLDER_HUES = ['#4c82f0', '#d98a1f', '#1fa37c', '#c2569b', '#8a6fe0', '#7d9a2c']
 
-const FILE_GAP = 48
+export const FILE_GAP = 48
 const FOLDER_GAP = 72
 const PAD = 40
 /** Preferred width : height of a packed folder, roughly the canvas viewport. */
@@ -97,6 +97,19 @@ interface Block {
 export function layoutByFolder(items: FolderItem[]): Map<string, { x: number; y: number }> {
   const positions = new Map<string, { x: number; y: number }>()
 
+  const files = (files: FolderItem[]): Block => {
+    const [first] = files
+    const alike = files.every((f) => Math.abs(f.width - first.width) < 2 && Math.abs(f.height - first.height) < 2)
+    // A grid of mixed sizes would leave every card the room of the largest one.
+    return alike ? fileGrid(files) : pack(files.map(fileBlock), FILE_GAP)
+  }
+
+  const fileBlock = ({ id, width, height }: FolderItem): Block => ({
+    width,
+    height,
+    place: (x, y) => positions.set(id, { x, y }),
+  })
+
   const fileGrid = (files: FolderItem[]): Block => {
     const cellW = Math.max(...files.map((f) => f.width))
     const cellH = Math.max(...files.map((f) => f.height))
@@ -120,7 +133,7 @@ export function layoutByFolder(items: FolderItem[]): Map<string, { x: number; y:
 
   const folderBlock = (tree: FolderTree<FolderItem>): Block => {
     const blocks = tree.children.map(folderBlock)
-    if (tree.files.length > 0) blocks.unshift(fileGrid(tree.files))
+    if (tree.files.length > 0) blocks.unshift(files(tree.files))
     const content = pack(blocks)
     const header = headerHeight(content.height)
     return {
@@ -135,23 +148,23 @@ export function layoutByFolder(items: FolderItem[]): Map<string, { x: number; y:
 }
 
 /** Try a range of row widths and keep the one that fits the viewport shape best. */
-function pack(blocks: Block[]): Block {
+function pack(blocks: Block[], gap = FOLDER_GAP): Block {
   // Tallest first: each row's height is set by its first block, and shorter
   // ones stack in columns beside it.
   const sorted = [...blocks].sort((a, b) => b.height - a.height)
   const widest = Math.max(...sorted.map((b) => b.width))
-  const total = sorted.reduce((sum, b) => sum + b.width + FOLDER_GAP, 0)
+  const total = sorted.reduce((sum, b) => sum + b.width + gap, 0)
   const size = (b: Block) => Math.max(b.width / ASPECT, b.height)
 
-  let best = packRows(sorted, widest)
+  let best = packRows(sorted, widest, gap)
   for (let step = 1; step <= PACK_STEPS; step++) {
-    const candidate = packRows(sorted, widest + ((total - widest) * step) / PACK_STEPS)
+    const candidate = packRows(sorted, widest + ((total - widest) * step) / PACK_STEPS, gap)
     if (size(candidate) < size(best)) best = candidate
   }
   return best
 }
 
-function packRows(blocks: Block[], maxWidth: number): Block {
+function packRows(blocks: Block[], maxWidth: number, gap: number): Block {
   const offsets: Array<{ x: number; y: number }> = []
   const row = { y: 0, height: 0 }
   const column = { x: 0, width: 0, height: 0 }
@@ -159,14 +172,14 @@ function packRows(blocks: Block[], maxWidth: number): Block {
   for (const block of blocks) {
     const stacks =
       column.height > 0 &&
-      column.height + FOLDER_GAP + block.height <= row.height &&
+      column.height + gap + block.height <= row.height &&
       column.x + block.width <= maxWidth
     if (stacks) {
-      column.height += FOLDER_GAP
+      column.height += gap
     } else {
-      if (column.height > 0) column.x += column.width + FOLDER_GAP
+      if (column.height > 0) column.x += column.width + gap
       if (column.x > 0 && column.x + block.width > maxWidth) {
-        row.y += row.height + FOLDER_GAP
+        row.y += row.height + gap
         row.height = 0
         column.x = 0
       }

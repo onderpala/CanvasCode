@@ -8,6 +8,9 @@
 
 export type PluginId =
   | 'claude-code'
+  | 'terminal'
+  | 'web-preview'
+  | 'fit-cards'
   | 'change-highlights'
   | 'gpu-canvas'
   | 'folder-regions'
@@ -21,7 +24,7 @@ export interface PluginDef {
   name: string
   description: string
   version: string
-  category: 'Agent' | 'Canvas' | 'Theme' | 'Overlay'
+  category: 'Agent' | 'Tools' | 'Canvas' | 'Theme' | 'Overlay'
   defaultEnabled: boolean
 }
 
@@ -30,10 +33,35 @@ export const PLUGIN_LIST: PluginDef[] = [
     id: 'claude-code',
     name: 'Claude Code',
     description:
-      'Runs your own Claude Code in a window, tells it which cards are selected and shows its edits on the canvas.',
+      'Runs your own Claude Code in a window or on the canvas, tells it which cards are selected and shows its edits on the canvas.',
     version: '1.0.0',
     category: 'Agent',
     defaultEnabled: true,
+  },
+  {
+    id: 'terminal',
+    name: 'Terminal',
+    description: 'Your own shell in the opened folder, in windows or on the canvas.',
+    version: '1.0.0',
+    category: 'Tools',
+    defaultEnabled: true,
+  },
+  {
+    id: 'web-preview',
+    name: 'Web Preview',
+    description: 'Shows a web page, such as your dev server, and lets you inspect and point Claude to parts of it.',
+    version: '1.0.0',
+    category: 'Tools',
+    defaultEnabled: true,
+  },
+  {
+    id: 'fit-cards',
+    name: 'Fit Cards to Files',
+    description:
+      'Makes every card as wide as its longest line and as tall as its text, up to 120 columns and 80 lines, and lays the board out again. Turning it off restores the sizes.',
+    version: '1.0.0',
+    category: 'Canvas',
+    defaultEnabled: false,
   },
   {
     id: 'change-highlights',

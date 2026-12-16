@@ -38,10 +38,12 @@ interface AppMenuBarProps {
   selectedCount: number
   hiddenCount: number
   claudeOpen: boolean
+  terminalOpen: boolean
+  previewOpen: boolean
   gitOpen: boolean
 }
 
-export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, gitOpen }: AppMenuBarProps) {
+export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, terminalOpen, previewOpen, gitOpen }: AppMenuBarProps) {
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
 
@@ -51,6 +53,8 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, g
   const pluginsOpen = useApp((s) => s.pluginsOpen)
   const gitStatus = useGit((s) => s.status)
   const claudeOn = useApp((s) => !!s.plugins['claude-code'])
+  const terminalOn = useApp((s) => !!s.plugins.terminal)
+  const previewOn = useApp((s) => !!s.plugins['web-preview'])
   const poolMax = useApp((s) => s.poolMax)
   const liveThreshold = useApp((s) => s.liveThreshold)
   const previewThreshold = useApp((s) => s.previewThreshold)
@@ -97,6 +101,15 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, g
         { label: 'Git', shortcut: 'Ctrl+Shift+G', action: 'toggle-git', checked: gitOpen },
         ...(claudeOn
           ? [{ label: 'Claude Code', shortcut: 'Ctrl+J', action: 'toggle-claude' as const, checked: claudeOpen }]
+          : []),
+        ...(terminalOn
+          ? [
+              { label: 'Terminal', shortcut: 'Ctrl+T', action: 'toggle-terminal' as const, checked: terminalOpen },
+              { label: 'New Terminal', shortcut: 'Ctrl+Shift+T', action: 'new-terminal' as const },
+            ]
+          : []),
+        ...(previewOn
+          ? [{ label: 'Web Preview', shortcut: 'Ctrl+Shift+B', action: 'toggle-preview' as const, checked: previewOpen }]
           : []),
         {
           label: 'Plugins',
@@ -283,6 +296,26 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, g
             title="Show or hide Claude Code (Ctrl+J)"
           >
             Claude <ClaudeStatus />
+          </button>
+        )}
+        {terminalOn && (
+          <button
+            type="button"
+            className={`menubar__toggle${terminalOpen ? ' is-active' : ''}`}
+            onClick={() => onAction('toggle-terminal')}
+            title="Show or hide terminals (Ctrl+T)"
+          >
+            Terminal
+          </button>
+        )}
+        {previewOn && (
+          <button
+            type="button"
+            className={`menubar__toggle${previewOpen ? ' is-active' : ''}`}
+            onClick={() => onAction('toggle-preview')}
+            title="Show or hide the web preview (Ctrl+Shift+B)"
+          >
+            Preview
           </button>
         )}
         <button

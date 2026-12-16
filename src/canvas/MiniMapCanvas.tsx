@@ -3,6 +3,7 @@ import { useReactFlow, useStoreApi } from '@xyflow/react'
 import { useApp } from '../store'
 import { nodeHeight, nodeWidth, useBoard } from './board'
 import { languageColor } from './languages'
+import { canvasPanels, usePanels } from '../panels/panels'
 
 const W = 200
 const H = 132
@@ -48,6 +49,7 @@ export function MiniMapCanvas() {
     const drawTiles = () => {
       const ctx = tileCtx
       const { nodes } = useBoard.getState()
+      const panels = canvasPanels()
       ctx.clearRect(0, 0, W, H)
       if (nodes.length === 0) {
         mappingRef.current = null
@@ -65,6 +67,13 @@ export function MiniMapCanvas() {
         minY = Math.min(minY, n.position.y)
         maxX = Math.max(maxX, n.position.x + w)
         maxY = Math.max(maxY, n.position.y + h)
+      }
+
+      for (const { rect } of panels) {
+        minX = Math.min(minX, rect.x)
+        minY = Math.min(minY, rect.y)
+        maxX = Math.max(maxX, rect.x + rect.width)
+        maxY = Math.max(maxY, rect.y + rect.height)
       }
 
       const ox = minX - WORLD_PAD
@@ -97,6 +106,11 @@ export function MiniMapCanvas() {
           Math.max(1.5, w * scale),
           Math.max(1.5, h * scale),
         )
+      }
+      ctx.globalAlpha = 0.8
+      for (const { rect, accent } of panels) {
+        ctx.fillStyle = accent
+        ctx.fillRect(toX(rect.x), toY(rect.y), Math.max(2, rect.width * scale), Math.max(2, rect.height * scale))
       }
       ctx.globalAlpha = 1
     }
@@ -153,8 +167,12 @@ export function MiniMapCanvas() {
         redrawTiles()
       }
     })
+    const unsubPanels = usePanels.subscribe((s, prev) => {
+      if (s.panels !== prev.panels) redrawTiles()
+    })
     scheduleDraw()
     return () => {
+      unsubPanels()
       unsubFlow()
       unsubBoard()
       unsubApp()

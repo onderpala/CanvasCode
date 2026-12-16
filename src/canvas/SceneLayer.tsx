@@ -28,8 +28,8 @@ interface SceneLayerProps {
 
 interface CardSlot {
   small: number
-  /** Borrowed while the card is near enough to read, else -1. */
-  large: number
+  /** Borrowed while the card is near enough to read, one per tile, else none. */
+  large: number[]
   /** Position in the scene currently on the GPU. */
   index: number
   data: FileNodeData
@@ -44,6 +44,17 @@ const LARGE_MIN_ZOOM = 0.2
 /** How often the set of nearby cards is re-evaluated while the view moves. */
 const LARGE_UPDATE_MS = 60
 const EDIT_REPAINT_MS = 120
+
+/** A card this much larger than a layer still gets one; past it, more. */
+const TILE_SLACK = 1.2
+const MOST_TILES = 24
+
+/** How many large layers a card needs for text as sharp as that of an ordinary one. */
+function tilesOf({ width, height }: FileNodeData): { columns: number; rows: number; count: number } {
+  const columns = Math.min(4, Math.max(1, Math.ceil(width / (CARD_TEX_W * TILE_SLACK))))
+  const rows = Math.min(Math.floor(MOST_TILES / columns), Math.max(1, Math.ceil(height / (CARD_TEX_H * TILE_SLACK))))
+  return { columns, rows, count: columns * rows }
+}
 
 const parsed = new Map<string, Rgb>()
 
@@ -122,8 +133,8 @@ export function SceneLayer({ regions }: SceneLayerProps) {
     invalidateRef.current = invalidateScene
 
     const dropLarge = (slot: CardSlot) => {
-      if (slot.large >= 0) freeLarge.push(slot.large)
-      slot.large = -1
+      freeLarge.push(...slot.large)
+      slot.large = []
       slot.largeReady = false
     }
 
@@ -147,11 +158,13 @@ export function SceneLayer({ regions }: SceneLayerProps) {
         if (!slot) {
           const small = freeSmall.pop() ?? (next < renderer!.maxCards ? next++ : -1)
           slots.set(id, {
-            small, large: -1, index: -1, data, smallReady: false, largeReady: false, stale: true,
+            small, large: [], index: -1, data, smallReady: false, largeReady: false, stale: true,
           })
         } else if (slot.data !== data) {
           // A different file in a reused id must not show the old file's text.
           if (slot.data.path !== data.path) slot.smallReady = slot.largeReady = false
+          // Resized: it needs another number of layers.
+          if (slot.large.length > 0 && slot.large.length !== tilesOf(data).count) dropLarge(slot)
           slot.data = data
           slot.stale = true
         }
@@ -173,26 +186,29 @@ export function SceneLayer({ regions }: SceneLayerProps) {
       largeTimer = undefined
       if (disposed || !renderer) return
       if (storeApi.getState().transform[2] >= LARGE_MIN_ZOOM) {
+        let left = LARGE_LAYERS
         const wanted = useBoard
           .getState()
           .nodes.flatMap((node) => {
             const distance = distanceInView(node)
             const slot = slots.get(node.id)
-            return distance !== null && slot && slot.small >= 0 ? [{ slot, distance }] : []
+            return distance !== null && slot && slot.small >= 0 ? [{ slot, distance, count: tilesOf(slot.data).count }] : []
           })
           .sort((a, b) => a.distance - b.distance)
-          .slice(0, LARGE_LAYERS)
+          .filter(({ count }) => (left -= count) >= 0)
         const keep = new Set(wanted.map((w) => w.slot))
-        const spare = [...slots.values()].filter((slot) => slot.large >= 0 && !keep.has(slot))
-        for (const { slot } of wanted) {
-          if (slot.large >= 0) continue
-          if (freeLarge.length === 0) {
-            const victim = spare.pop()
-            if (!victim) break
+        const spare = [...slots.values()].filter((slot) => slot.large.length > 0 && !keep.has(slot))
+        for (const { slot, count } of wanted) {
+          if (slot.large.length > 0) continue
+          while (freeLarge.length < count && spare.length > 0) {
+            const victim = spare.pop()!
+            const single = victim.large.length === 1
             dropLarge(victim)
-            if (victim.index >= 0) renderer.setCardLayers(victim.index, victim.smallReady ? victim.small : -1, -1)
+            if (!single) invalidateScene()
+            else if (victim.index >= 0) renderer.setCardLayers(victim.index, victim.smallReady ? victim.small : -1, -1)
           }
-          slot.large = freeLarge.pop()!
+          if (freeLarge.length < count) break
+          slot.large = freeLarge.splice(-count)
           slot.stale = true
         }
       }
@@ -239,6 +255,9 @@ export function SceneLayer({ regions }: SceneLayerProps) {
       slot.stale = false
       const { data } = slot
       const target = renderer
+      // Not more pixels than there are layers to put them in.
+      const tiles = slot.large.length > 1 ? tilesOf(data) : { columns: 1, rows: 1, count: 1 }
+      const { large } = slot
       const app = useApp.getState()
       try {
         const source = peekModel(data.path)?.getValue() ?? data.content
@@ -251,17 +270,22 @@ export function SceneLayer({ regions }: SceneLayerProps) {
           light: app.theme === 'light',
           metrics: !!app.plugins['line-metrics'],
           hunks: changedHunks(data.path, source),
-          texWidth: CARD_TEX_W,
-          texHeight: CARD_TEX_H,
+          texWidth: CARD_TEX_W * tiles.columns,
+          texHeight: CARD_TEX_H * tiles.rows,
         })
         // The board, theme or GL context may have moved on while tokenizing.
-        const current = !disposed && target && target === renderer && slots.get(id) === slot
+        const current = !disposed && target && target === renderer && slots.get(id) === slot && slot.large === large
         if (current && slot.data === data && useApp.getState().theme === app.theme) {
-          target.uploadCard(slot.small, slot.large, bitmap)
           slot.smallReady = true
-          slot.largeReady = slot.large >= 0
-          if (slot.index >= 0) target.setCardLayers(slot.index, slot.small, slot.large)
-          invalidate()
+          slot.largeReady = large.length > 0
+          if (large.length > 1) {
+            target.uploadTiles(slot.small, large, tiles.columns, bitmap)
+            invalidateScene()
+          } else {
+            target.uploadCard(slot.small, large[0] ?? -1, bitmap)
+            if (slot.index >= 0) target.setCardLayers(slot.index, slot.small, large[0] ?? -1)
+            invalidate()
+          }
         } else {
           slot.stale = true
         }
@@ -289,9 +313,12 @@ export function SceneLayer({ regions }: SceneLayerProps) {
       const { editing } = useClaude.getState()
       // Selected cards are drawn last, so they end up on top.
       const ordered = [...nodes.filter((n) => !n.selected), ...nodes.filter((n) => n.selected)]
-      const cards: SceneCard[] = ordered.map((node, index) => {
+      let index = 0
+      const cards: SceneCard[] = ordered.map((node) => {
         const slot = slots.get(node.id)!
+        const tiled = slot.largeReady && slot.large.length > 1
         slot.index = index
+        index += 1 + (tiled ? slot.large.length : 0)
         return {
           x: node.position.x,
           y: node.position.y,
@@ -299,8 +326,9 @@ export function SceneLayer({ regions }: SceneLayerProps) {
           height: nodeHeight(node),
           accent: hexToRgb(accents ? languageColor(node.data.language) : NEUTRAL_ACCENT),
           mark: editing.includes(node.data.path) ? 'editing' : node.data.path in byPath ? 'changed' : 'none',
-          small: slot.smallReady ? slot.small : -1,
-          large: slot.largeReady ? slot.large : -1,
+          small: slot.smallReady && !tiled ? slot.small : -1,
+          large: slot.largeReady && !tiled ? (slot.large[0] ?? -1) : -1,
+          tiles: tiled ? { ...tilesOf(slot.data), layers: slot.large } : undefined,
         }
       })
       renderer!.setScene(

@@ -5,7 +5,8 @@
  * All of it is instanced rectangles. Borders, rounded corners and the header
  * strip are computed in the fragment shader, so they stay sharp at any zoom.
  * Card text comes from mipmapped texture arrays: every card has a small layer,
- * and the cards near enough to read also borrow one of a fixed set of large ones.
+ * and the cards near enough to read also borrow from a fixed set of large ones:
+ * one for an ordinary card, more for a bigger one, side by side as tiles.
  * Panning and zooming therefore only change three uniforms and issue one draw
  * call, whatever the number of files.
  */
@@ -32,6 +33,8 @@ export interface SceneCard {
   /** Layers in the two texture arrays, or -1 while that one has no text yet. */
   small: number
   large: number
+  /** For a card of several tiles: their large layers, row by row, once they have text. */
+  tiles?: { columns: number; rows: number; layers: number[] }
 }
 
 export interface SceneRegion {
@@ -109,7 +112,7 @@ void main() {
   vLayers = aLayers;
 }`
 
-// aStyle: kind (0 folder area, 1 card), corner radius, then for an area its fill
+// aStyle: kind (0 folder area, 1 card, 2 a tile of a card's text), corner radius, then for an area its fill
 // and border alpha, for a card its mark (see MARKS)
 const RECT_FS = `#version 300 es
 precision highp float;
@@ -136,6 +139,13 @@ void main() {
   // Sampled before any branch: derivatives are undefined in varying control flow.
   vec4 small = texture(uSmall, vec3(uv, max(vLayers.x, 0.0)), -0.4);
   vec4 large = texture(uLarge, vec3(uv, max(vLayers.y, 0.0)), -0.4);
+
+  if (vStyle.x > 1.5) {
+    // Stored with the opacity multiplied in, which the blending does again.
+    if (vPos.x < 0.0 || vPos.y < 0.0 || vPos.x > vSize.x || vPos.y > vSize.y) discard;
+    color = vec4(large.rgb / max(large.a, 0.004), large.a);
+    return;
+  }
 
   vec2 q = abs(vPos - vSize * 0.5) - vSize * 0.5 + vStyle.y;
   float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - vStyle.y;
@@ -204,6 +214,7 @@ export class SceneRenderer {
   private firstCard = 0
   private count = 0
   private readonly mips: CanvasRenderingContext2D[] = []
+  private tile: CanvasRenderingContext2D | null = null
 
   private constructor(gl: WebGL2RenderingContext) {
     this.gl = gl
@@ -283,6 +294,30 @@ export class SceneRenderer {
   /** Mips are built per card: generateMipmap would redo every layer for each edit. */
   uploadCard(small: number, large: number, source: HTMLCanvasElement): void {
     if (large >= 0) this.uploadLevel(this.large, 0, large, source)
+    this.uploadMips(small, large, source)
+    this.gl.flush()
+  }
+
+  /** The same for a card drawn over several tiles. */
+  uploadTiles(small: number, layers: number[], columns: number, source: HTMLCanvasElement): void {
+    if (!this.tile) {
+      const canvas = document.createElement('canvas')
+      canvas.width = CARD_TEX_W
+      canvas.height = CARD_TEX_H
+      this.tile = canvas.getContext('2d', { willReadFrequently: true })!
+    }
+    const { tile } = this
+    layers.forEach((layer, i) => {
+      tile.clearRect(0, 0, CARD_TEX_W, CARD_TEX_H)
+      tile.drawImage(source, -(i % columns) * CARD_TEX_W, -Math.floor(i / columns) * CARD_TEX_H)
+      this.uploadLevel(this.large, 0, layer, tile.canvas)
+      this.uploadMips(-1, layer, tile.canvas)
+    })
+    this.uploadMips(small, -1, source)
+    this.gl.flush()
+  }
+
+  private uploadMips(small: number, large: number, source: HTMLCanvasElement): void {
     let from = source
     this.mips.forEach((ctx, i) => {
       const { width, height } = ctx.canvas
@@ -291,9 +326,8 @@ export class SceneRenderer {
       from = ctx.canvas
       const level = i + 1
       if (large >= 0) this.uploadLevel(this.large, level, large, from)
-      if (level >= SMALL_LEVEL) this.uploadLevel(this.small, level - SMALL_LEVEL, small, from)
+      if (small >= 0 && level >= SMALL_LEVEL) this.uploadLevel(this.small, level - SMALL_LEVEL, small, from)
     })
-    this.gl.flush()
   }
 
   private uploadLevel(
@@ -319,7 +353,7 @@ export class SceneRenderer {
     )
   }
 
-  /** Point one card of the current scene at other layers, without rebuilding it. */
+  /** Point one single-tile card of the current scene at other layers, without rebuilding it. */
   setCardLayers(index: number, small: number, large: number): void {
     const { gl } = this
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
@@ -334,7 +368,7 @@ export class SceneRenderer {
   setScene(regions: SceneRegion[], cards: SceneCard[]): void {
     const { gl } = this
     this.firstCard = regions.length
-    this.count = regions.length + cards.length
+    this.count = regions.length + cards.reduce((sum, c) => sum + 1 + (c.tiles?.layers.length ?? 0), 0)
     const data = new Float32Array(this.count * FLOATS)
     let at = 0
     for (const r of regions) {
@@ -344,6 +378,16 @@ export class SceneRenderer {
     for (const c of cards) {
       data.set([c.x, c.y, c.width, c.height, ...c.accent, 1, 1, 9, MARKS[c.mark], 0, c.small, c.large], at)
       at += FLOATS
+      if (!c.tiles) continue
+      const { columns, rows, layers } = c.tiles
+      const width = c.width / columns
+      const height = c.height / rows
+      for (const [i, layer] of layers.entries()) {
+        const x = c.x + (i % columns) * width
+        const y = c.y + Math.floor(i / columns) * height
+        data.set([x, y, width, height, 0, 0, 0, 1, 2, 0, 0, 0, -1, layer], at)
+        at += FLOATS
+      }
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW)

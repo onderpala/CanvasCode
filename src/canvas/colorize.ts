@@ -17,8 +17,6 @@ import { HEADER_HEIGHT } from './languages'
  * editor, so preview and live colours still match.
  */
 
-/** A preview body is 294 px tall at 11 px / 1.45 ≈ 18 visible lines. */
-const PREVIEW_LINES = 24
 const MAX_SNAPSHOTS = 64
 
 const FONT = '11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
@@ -79,7 +77,7 @@ function resolveTokenStyle(className: string): TokenStyle {
 }
 
 /** Parse colorize's `<span><span class="mtkN">…</span>…</span><br>` HTML into styled runs. */
-function htmlToRuns(html: string, maxLines = PREVIEW_LINES): Run[][] {
+function htmlToRuns(html: string, maxLines: number): Run[][] {
   const doc = new DOMParser().parseFromString(html, 'text/html')
   const lines: Run[][] = []
 
@@ -111,14 +109,15 @@ async function buildSnapshot(
   width: number,
   height: number,
 ): Promise<HTMLCanvasElement> {
+  const maxLines = Math.ceil(height / LINE_HEIGHT)
   const source = model.getValueInRange({
     startLineNumber: 1,
     startColumn: 1,
-    endLineNumber: Math.min(PREVIEW_LINES, model.getLineCount()),
+    endLineNumber: Math.min(maxLines, model.getLineCount()),
     endColumn: Number.MAX_SAFE_INTEGER,
   })
   const html = await monaco.editor.colorize(source, model.getLanguageId(), { tabSize: 2 })
-  const lines = htmlToRuns(html)
+  const lines = htmlToRuns(html, maxLines)
 
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.floor(width))
@@ -285,7 +284,7 @@ export function peekPreviewSnapshot(
 }
 
 /**
- * Bitmap snapshot for the first PREVIEW_LINES of `model`, de-duplicated per
+ * Bitmap snapshot for the lines of `model` that fit, de-duplicated per
  * path@version@size. Concurrent callers (twin node, re-render while in flight)
  * share one render and the same promise.
  */

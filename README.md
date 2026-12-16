@@ -188,6 +188,23 @@ The window is laid out as an application shell around the canvas:
   moves the canvas to it. The session lives on while the window is hidden.
   Claude Code reports its steps through hooks to a server on `127.0.0.1` that
   only accepts this session's token (`electron/claude.ts`).
+- **Terminal** — the *Terminal* button or `Ctrl+T` opens your own shell in the opened
+  folder, `Ctrl+Shift+T` one more (`electron/shell.ts`). Hiding keeps what runs in
+  them; closing one asks first if a command is still running (not on Windows,
+  where that cannot be told). Opening another folder ends them.
+- **Web Preview** — the *Preview* button or `Ctrl+Shift+B` shows a web page. The
+  address of a dev server started in a terminal, or by Claude, is offered by itself.
+  *Inspect* picks an element in the page: its size and styles are shown, and it goes
+  along with your messages to Claude until you remove it. Pages run apart from the
+  app, without access to it or to your files, and may only be `http(s)`
+  (`electron/preview.ts`). Out of view, a page stops drawing.
+- **On the canvas** — Claude Code, terminals and the preview can be attached to the
+  screen or put on the canvas next to the files, with the pin in their title bar.
+  What runs in a terminal goes on; a web page loads again. Click one to use it:
+  until then, the wheel zooms the canvas over it.
+- **Fit Cards to Files** (plugin, off at first) — makes each card as wide as its
+  longest line and as tall as its text, up to 120 columns and 80 lines, and lays the
+  board out again. *Tidy* does it again after edits; turning it off restores the sizes.
 - **Changed files** — every file changed by Claude or another program is listed
   under the Explorer and framed in orange, until you keep or undo the change.
   Changed lines are green on cards and in editors, a red line marks where lines
@@ -224,7 +241,7 @@ The window is laid out as an application shell around the canvas:
   Regions are derived from the file positions, so they follow moves and resizes.
 - **Plugins** (right panel, closed by default) — registry of built-in feature flags
   (`src/plugins/registry.ts`): GPU Canvas, Folder Regions, Canvas Minimap, Dotted Grid, Language Accents,
-  Line Metrics. Toggle them in the panel.
+  Line Metrics, and the features above. Toggle them in the panel.
 - **Theme & windows** — light / dark theme from the `View` menu,
   or `Ctrl/Cmd+Shift+L`; selection reveals resize
   handles on every canvas window (min 260×160), committed on release.
@@ -242,7 +259,13 @@ src/workspace.ts          page side of the same: saving, taking over disk change
 src/canvas/board.ts       all nodes on the board, and which ones are mounted
 src/canvas/visibility.ts  which files are hidden, as rules on folders and files
 electron/claude.ts        Claude Code process, and the server its hooks report to
-src/claude/               terminal and window for Claude Code
+src/claude/               window and session of Claude Code
+electron/shell.ts         a shell for a terminal
+src/terminal/             the terminal itself, also used for Claude Code
+electron/preview.ts       limits on pages in the web preview
+src/preview/              web preview: addresses, window, picking an element
+src/panels/               Claude Code, terminals and preview: on the screen or the canvas
+src/canvas/fitSize.ts     card size for a file
 electron/git.ts           git commands
 electron/github.ts        GitHub sign-in and repositories
 src/git/                  Git panel and GitHub window

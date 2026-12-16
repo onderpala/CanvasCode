@@ -1590,12 +1590,12 @@ body:has(.context-menu) .menubar {
   padding: 8px 4px 4px 10px;
 }
 
-.claude__terminal {
+.terminal__screen {
   width: 100%;
   height: 100%;
 }
 
-.claude__terminal .xterm-viewport {
+.terminal__screen .xterm-viewport {
   background: transparent !important;
 }
 
@@ -2245,4 +2245,216 @@ form.git__branch {
 .github__account {
   margin: 8px -18px -16px;
   padding: 8px 18px;
+}
+
+/* --- Panels on the canvas, terminals, web preview -------------------------- */
+
+.canvas-panel {
+  pointer-events: auto;
+  z-index: 1;
+  user-select: none;
+  contain: layout style;
+}
+
+/* Above selected files, which React Flow puts at 1000. */
+.canvas-panel:is(.is-active, .is-moving) {
+  z-index: 1001;
+  border-color: var(--node-accent);
+  box-shadow: 0 0 0 1.5px var(--node-accent), var(--shadow);
+}
+
+.canvas-panel__shield {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+}
+
+.screen-window.is-moving .screen-window__body {
+  pointer-events: none;
+}
+
+.screen-window__link {
+  padding: 2px 8px;
+  border: 1px solid var(--border-bright);
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.preview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  font-size: 12px;
+}
+
+.preview p {
+  margin: 0;
+}
+
+.preview__bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.preview__bar :is(button, input, select) {
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+}
+
+.preview__bar button {
+  min-width: 26px;
+  padding: 0 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.preview__bar button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.preview__bar button:not(:disabled):hover,
+.preview__bar .preview__pick.is-active {
+  background: var(--accent-soft);
+}
+
+.preview__bar .preview__pick {
+  border-color: var(--border-bright);
+}
+
+.preview__bar .preview__pick.is-active {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.preview__bar input {
+  flex: 1;
+  min-width: 60px;
+  padding: 0 8px;
+  border-color: var(--border);
+  background: var(--bg);
+}
+
+.preview__bar input:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.preview__bar select {
+  border-color: var(--border);
+  background: var(--surface-raised);
+}
+
+.preview__page {
+  position: relative;
+  display: flex;
+  flex: 1;
+  justify-content: center;
+  min-height: 0;
+  background: var(--bg);
+}
+
+.preview__page webview {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  background: #fff;
+}
+
+.preview :is(.preview__empty, .preview__problem) {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  background: var(--surface);
+  color: var(--muted);
+  text-align: center;
+}
+
+.preview :is(.preview__empty, .preview__problem) p {
+  max-width: 46ch;
+}
+
+.preview__picked {
+  flex: none;
+  max-height: 45%;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  overflow-y: auto;
+}
+
+.preview__element {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.preview__element strong {
+  overflow: hidden;
+  color: var(--text);
+  font: 12px "Adwaita Mono", ui-monospace, Menlo, Consolas, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview__element > span {
+  white-space: nowrap;
+}
+
+.preview__spacer {
+  flex: 1;
+}
+
+.preview__dismiss {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.preview__picked dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 2px 14px;
+  margin: 8px 0;
+}
+
+.preview__picked dl div {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.preview__picked dd {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Room for the buttons on narrow windows. */
+@media (max-width: 1150px) {
+  .menubar__sub {
+    display: none;
+  }
 }
