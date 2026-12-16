@@ -18,6 +18,7 @@ import {
 import { nodeHeight, nodeWidth, useBoard } from './board'
 import { NEUTRAL_ACCENT, type FileNodeData, type FileNodeType } from './FileNode'
 import { useChanges } from '../changes/changes'
+import { changedHunks, highlightsOn } from '../changes/highlights'
 import { useClaude } from '../claude/session'
 import { useApp } from '../store'
 
@@ -249,6 +250,7 @@ export function SceneLayer({ regions }: SceneLayerProps) {
           height: data.height,
           light: app.theme === 'light',
           metrics: !!app.plugins['line-metrics'],
+          hunks: changedHunks(data.path, source),
           texWidth: CARD_TEX_W,
           texHeight: CARD_TEX_H,
         })
@@ -283,7 +285,7 @@ export function SceneLayer({ regions }: SceneLayerProps) {
 
     const buildScene = (nodes: FileNodeType[]) => {
       const accents = !!useApp.getState().plugins['language-accents']
-      const { byPath } = useChanges.getState()
+      const byPath = highlightsOn() ? useChanges.getState().byPath : {}
       const { editing } = useClaude.getState()
       // Selected cards are drawn last, so they end up on top.
       const ordered = [...nodes.filter((n) => !n.selected), ...nodes.filter((n) => n.selected)]
@@ -351,7 +353,10 @@ export function SceneLayer({ regions }: SceneLayerProps) {
     const unsubBoard = useBoard.subscribe((s, prev) => {
       if (s.nodes !== prev.nodes) invalidateScene()
     })
-    const unsubChanges = useChanges.subscribe(invalidateScene)
+    const unsubChanges = useChanges.subscribe((s, prev) => {
+      repaintFiles((path) => s.byPath[path] !== prev.byPath[path])
+      invalidateScene()
+    })
     const unsubClaude = useClaude.subscribe((s, prev) => {
       if (s.editing !== prev.editing) invalidateScene()
     })
@@ -364,7 +369,8 @@ export function SceneLayer({ regions }: SceneLayerProps) {
           invalidateScene()
         })
       } else if (s.plugins !== prev.plugins) {
-        if (s.plugins['line-metrics'] !== prev.plugins['line-metrics']) repaintAll()
+        const changed = (id: string) => s.plugins[id] !== prev.plugins[id]
+        if (changed('line-metrics') || changed('change-highlights')) repaintAll()
         invalidateScene()
       }
       if (s.unsaved !== prev.unsaved) {

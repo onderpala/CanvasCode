@@ -34,7 +34,10 @@ const BASE_OPTIONS: monaco.editor.IStandaloneEditorConstructionOptions = {
   minimap: { enabled: false },
   scrollBeyondLastLine: false,
   renderLineHighlight: 'none',
-  overviewRulerLanes: 0,
+  // Shows where in the file changed lines are.
+  overviewRulerLanes: 1,
+  overviewRulerBorder: false,
+  occurrencesHighlight: 'off',
   hideCursorInOverviewRuler: true,
   scrollbar: { verticalScrollbarSize: 8, horizontalScrollbarSize: 8 },
   lineNumbersMinChars: 3,
@@ -112,6 +115,24 @@ class EditorPool {
     slot.editor.setModel(null)
     slot.editor.dispose()
     slot.dom.remove()
+  }
+
+  /** Let saving and the text menu find an editor made and disposed elsewhere. */
+  adopt(owner: string, editor: monaco.editor.IStandaloneCodeEditor, dom: HTMLDivElement): void {
+    this.dedicated.set(owner, { editor, dom, owner, lastUsed: 0 })
+  }
+
+  disown(owner: string): void {
+    this.dedicated.delete(owner)
+  }
+
+  /** Scroll to a line wherever the buffer is shown, except where the user is typing. */
+  reveal(model: monaco.editor.ITextModel, line: number): void {
+    for (const { editor, owner } of [...this.slots, ...this.dedicated.values()]) {
+      if (owner !== null && editor.getModel() === model && !editor.hasTextFocus()) {
+        editor.revealLineInCenterIfOutsideViewport(line)
+      }
+    }
   }
 
   focusDedicated(owner: string): void {

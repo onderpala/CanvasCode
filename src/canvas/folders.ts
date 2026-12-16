@@ -251,7 +251,8 @@ export function computeFolderRegions(
 
 /**
  * A free spot for a file that appears while the board is in use: the first gap
- * in its folder's grid, or a new row below it. Nothing else moves.
+ * in its folder's grid, or beside or below it, wherever the folder's outline
+ * would cover the fewest files of others. Nothing else moves.
  */
 export function findFreeSpot(
   folder: string,
@@ -282,7 +283,32 @@ export function findFreeSpot(
         y < r.y + r.height + FILE_GAP / 2 &&
         r.y < y + size.height + FILE_GAP / 2,
     )
-  for (let y = top; ; y += stepY) {
+  const bottom = Math.max(...near.map((r) => r.y + r.height))
+  const others = items.filter((item) => !near.includes(item) && !inside(folder)(item))
+  /** Files of others under the outline once it reaches to this spot. */
+  const covered = (x: number, y: number) => {
+    const toRight = Math.max(right, x + size.width) + PAD
+    const toBottom = Math.max(bottom, y + size.height) + PAD
+    return others.filter(
+      (r) => r.x < toRight && r.x + r.width > left - PAD && r.y < toBottom && r.y + r.height > top - PAD,
+    ).length
+  }
+  let best: { x: number; y: number; cost: number; growth: number } | null = null
+  // One column and one row more than the folder has now.
+  for (let y = top; y < bottom + stepY; y += stepY) {
+    for (let x = left; x < right + stepX; x += stepX) {
+      if (taken(x, y)) continue
+      const growX = Math.max(0, x + size.width - right)
+      const growY = Math.max(0, y + size.height - bottom)
+      if (growX <= 1 && growY <= 1) return { x, y }
+      const cost = covered(x, y)
+      // Growing one way is better than both.
+      const growth = growX + growY
+      if (!best || cost < best.cost || (cost === best.cost && growth < best.growth)) best = { x, y, cost, growth }
+    }
+  }
+  if (best) return { x: best.x, y: best.y }
+  for (let y = bottom + FILE_GAP; ; y += stepY) {
     for (let x = left; x + size.width <= right + 1; x += stepX) {
       if (!taken(x, y)) return { x, y }
     }

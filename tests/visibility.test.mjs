@@ -15,6 +15,7 @@ async function load(entry) {
   return import(`file://${outfile.replaceAll('\\', '/')}`)
 }
 const { hiddenIds, NO_RULES, onlyShowing, withHidden } = await load('src/canvas/visibility.ts')
+const { findFreeSpot } = await load('src/canvas/folders.ts')
 const { layoutNodes, placeReturning } = await load('src/canvas/placeByFolder.ts')
 
 const file = (full) => ({ id: full, folder: full.slice(0, full.lastIndexOf('/')), name: full.split('/').pop() })
@@ -87,4 +88,14 @@ test('cards moved by hand stay where they are', () => {
   const result = placeReturning(nodes, new Set(['p/a.ts']), new Set(), positions)
   assert.deepEqual([...result.positions.keys()], ['p/a.ts'])
   assert.equal(overlaps(moved(nodes, result.positions)), false)
+})
+
+test('a new file goes where its folder does not reach over another one', () => {
+  const card = (folder, x, y) => ({ id: `${folder}${x},${y}`, folder, x, y, width: 400, height: 300 })
+  const size = { width: 400, height: 300 }
+  // b is right below ui, the space beside ui is free.
+  assert.deepEqual(findFreeSpot('p/ui', size, [card('p/ui', 0, 0), card('p', 0, 450)]), { x: 448, y: 0 })
+  // A gap in the folder's own grid comes first.
+  const grid = [card('p/ui', 0, 0), card('p/ui', 448, 0), card('p/ui', 0, 348)]
+  assert.deepEqual(findFreeSpot('p/ui', size, grid), { x: 448, y: 348 })
 })

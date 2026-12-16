@@ -1,12 +1,13 @@
 import { create } from 'zustand'
 import type { LoadedFile, WorkspaceChanges } from '../workspace'
-import { countChangedLines } from './lineDiff'
+import { countChangedLines, diffLines } from './lineDiff'
 
 /** A file that another program, usually Claude, changed and the user has not settled yet. */
 export interface Change {
   path: string
   folder: string
   name: string
+  language: string
   /** Text before the first change; null when the file is new. */
   before: string | null
   /** Text on disk now; null when the file was deleted. */
@@ -37,10 +38,18 @@ function put(byPath: Record<string, Change>, file: LoadedFile, before: string | 
   // Back to the start, by an undo or otherwise: nothing left to settle.
   if (before === after) delete byPath[file.path]
   else {
-    const { path, folder, name } = file
+    const { path, folder, name, language } = file
     const mtimeMs = deleted ? null : file.mtimeMs
-    byPath[path] = { path, folder, name, before, after, mtimeMs, ...countChangedLines(before, after) }
+    byPath[path] = {
+      path, folder, name, language, before, after, mtimeMs,
+      ...countChangedLines(diffLines(before, after)),
+    }
   }
+}
+
+/** The first line that differs between the disk as last seen and a new version of a file. */
+export function firstNewLine(file: LoadedFile): number | null {
+  return diffLines(disk.get(file.path)?.content ?? null, file.content)[0]?.start ?? null
 }
 
 /** Note what another program did to the files. */
@@ -67,7 +76,7 @@ export function recordDiskChanges({ changed, removed }: WorkspaceChanges): void 
 export function recordSave(path: string, content: string, mtimeMs: number): void {
   const { byPath } = useChanges.getState()
   const change = byPath[path]
-  const known = disk.get(path) ?? (change && { path, folder: change.folder, name: change.name, language: '', content, mtimeMs })
+  const known = disk.get(path) ?? (change && { path, folder: change.folder, name: change.name, language: change.language, content, mtimeMs })
   if (!known) return
   const file = { ...known, content, mtimeMs }
   disk.set(path, file)

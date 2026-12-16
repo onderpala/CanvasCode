@@ -30,7 +30,7 @@ import { PluginsPanel } from './ui/PluginsPanel'
 import { ShortcutsModal } from './ui/ShortcutsModal'
 import type { AppAction } from './ui/actions'
 import { ContextMenu, type ContextMenuState } from './ui/ContextMenu'
-import { claudeMenu,
+import { claudeMenu, reviewMenu,
   boardMenu,
   filesMenu,
   folderMenu,
@@ -42,7 +42,7 @@ import { claudeMenu,
 import { generateNodes } from './sample/generate'
 import { selectGpu, useApp } from './store'
 import { editorPool } from './canvas/editorPool'
-import { disposeUnreferenced, isModified, pathOfModel, resetModels } from './canvas/models'
+import { peekModel, disposeUnreferenced, isModified, pathOfModel, resetModels } from './canvas/models'
 import {
   acceptFromDisk,
   describeFolder,
@@ -61,8 +61,10 @@ import { NodeActionsContext } from './canvas/nodeActions'
 import { applyMonacoTheme } from './monaco/theme'
 import { FileWindow, windowOwner } from './screen/FileWindow'
 import { dockSize, ScreenLayer, type ScreenWindow } from './screen/ScreenLayer'
-import { firstPlacement, type Placement, type Side } from './screen/placement'
-import { recordDiskChanges } from './changes/changes'
+import { firstPlacement, floatAt, type Placement, type Side } from './screen/placement'
+import { firstNewLine, recordDiskChanges } from './changes/changes'
+import { startHighlights } from './changes/highlights'
+import { REVIEW_WINDOW, ReviewWindow } from './changes/ReviewWindow'
 import { CLAUDE_WINDOW, ClaudeStatus, ClaudeWindow } from './claude/ClaudeWindow'
 import { claudeTerminal, noteDiskChange, resetClaude, stopClaude, useClaude, type ClaudeEvent, type ClaudeStart } from './claude/session'
 import { languageColor } from './canvas/languages'
@@ -126,7 +128,10 @@ const CLAUDE_PLACEMENT: Placement = {
 }
 /** Following Claude's edits pauses this long after the user moves the canvas. */
 const FOLLOW_PAUSE_MS = 4000
+/** Longer than the move to a card, and the wait for its editor. */
+const REVEAL_DELAY_MS = 700
 const CLAUDE_ACCENT = '#d97757'
+const CHANGE_ACCENT = '#f0a23a'
 
 /** Files that are in the project but not on the canvas. */
 function offBoard(rules: HideRules, attached: Attached[], files: ExplorerFile[]): ReadonlySet<string> {
@@ -386,6 +391,7 @@ export default function App() {
     (board: FileNodeType[]) => {
       layoutRef.current = { positions: new Map(board.map((n) => [n.id, n.position])), unplaced: new Set() }
       deletedRef.current = new Map()
+      setReview((r) => ({ ...r, path: null }))
       setRules(NO_RULES)
       setAttached(NOTHING_ATTACHED)
       setNodes(board)
@@ -442,6 +448,15 @@ export default function App() {
     () =>
       window.canvas?.onWorkspaceChanges((changes) => {
         const { notify } = useApp.getState()
+        // Show the spot that just changed, once the canvas has got there.
+        const [first] = changes.changed
+        const line = first && firstNewLine(first)
+        if (line && useClaude.getState().follow && useClaude.getState().activity === 'working') {
+          window.setTimeout(() => {
+            const model = peekModel(first.path)
+            if (model) editorPool.reveal(model, line)
+          }, REVEAL_DELAY_MS)
+        }
         recordDiskChanges(changes)
         if (changes.changed.length > 0) noteDiskChange(changes.changed[0].path)
         const kept = changes.changed.filter((file) => !acceptFromDisk(file)).map((f) => f.path)
@@ -516,7 +531,31 @@ export default function App() {
     if (!plugins['claude-code'] && useClaude.getState().status !== 'off') stopClaude()
   }, [plugins])
 
+  const [review, setReview] = useState<{ path: string | null; placement: Placement | null; z: number }>({
+    path: null, placement: null, z: 0,
+  })
+  const showReview = useCallback((path: string | null) => {
+    const area = workAreaRef.current?.getBoundingClientRect()
+    setReview((r) => {
+      if (path === null || !area) return { ...r, path: null }
+      const width = Math.min(1200, area.width * 0.86)
+      const height = Math.min(760, area.height * 0.8)
+      const centred = { x: (area.width - width) / 2, y: (area.height - height) / 2, width, height }
+      return {
+        path,
+        placement: r.placement ?? floatAt(centred, area),
+        // Stepping to another file in the open window is no reason to raise it.
+        z: r.path === null ? ++topRef.current : r.z,
+      }
+    })
+  }, [])
+  useEffect(startHighlights, [])
+
   const raise = useCallback((id: string) => {
+    if (id === REVIEW_WINDOW) {
+      setReview((r) => (r.z === topRef.current ? r : { ...r, z: ++topRef.current }))
+      return
+    }
     if (id === CLAUDE_WINDOW) {
       setClaude((c) => (c.z === topRef.current ? c : { ...c, z: ++topRef.current }))
       return
@@ -601,6 +640,7 @@ export default function App() {
   const place = useCallback(
     (id: string, placement: Placement) => {
       if (id === CLAUDE_WINDOW) setClaude((c) => ({ ...c, placement }))
+      else if (id === REVIEW_WINDOW) setReview((r) => ({ ...r, placement }))
       else setAttached((list) => list.map((a) => (a.id === id ? { ...a, placement } : a)))
     },
     [],
@@ -609,6 +649,10 @@ export default function App() {
     (id: string, side: Side | null) => {
       if (id === CLAUDE_WINDOW) {
         setClaude((c) => ({ ...c, placement: { ...c.placement, dock: side } }))
+        return
+      }
+      if (id === REVIEW_WINDOW) {
+        setReview((r) => (r.placement ? { ...r, placement: { ...r.placement, dock: side } } : r))
         return
       }
       setAttached((list) =>
@@ -690,7 +734,10 @@ export default function App() {
     [setNodes],
   )
 
-  const nodeActions = useMemo(() => ({ setNodeSize, attach }), [setNodeSize, attach])
+  const nodeActions = useMemo(
+    () => ({ setNodeSize, attach, review: showReview }),
+    [setNodeSize, attach, showReview],
+  )
 
   const runAction = useCallback(
     (action: string) => {
@@ -805,6 +852,7 @@ export default function App() {
       showOnly,
       focusFile: focusNode,
       focusFolder,
+      review: showReview,
       run: runAction,
     }
     const open = (groups: ContextMenuState['groups']) => setMenu({ x: e.clientX, y: e.clientY, groups })
@@ -817,6 +865,9 @@ export default function App() {
     }
     if (target.closest(`.screen-window[data-window="${CLAUDE_WINDOW}"]`)) {
       return open(claudeMenu(claude.placement.dock, ops, CLAUDE_WINDOW))
+    }
+    if (target.closest(`.screen-window[data-window="${REVIEW_WINDOW}"]`)) {
+      return open(reviewMenu(review.placement?.dock ?? null, ops, REVIEW_WINDOW))
     }
     const editor = target.closest('.monaco-editor')
     if (!editor && target.closest('textarea, input:not([type="range"])')) return open([textMenu()])
@@ -952,6 +1003,17 @@ export default function App() {
       content: <FileWindow id={id} data={data} />,
     }]
   })
+  if (review.path !== null && review.placement) {
+    windows.push({
+      id: REVIEW_WINDOW,
+      title: `Changes in ${review.path.split(/[\\/]/).pop()}`,
+      accent: CHANGE_ACCENT,
+      placement: review.placement,
+      z: review.z,
+      closable: true,
+      content: <ReviewWindow path={review.path} onShow={showReview} onLocate={openPath} />,
+    })
+  }
   if (claudeOpen) {
     windows.push({
       id: CLAUDE_WINDOW,
@@ -987,7 +1049,7 @@ export default function App() {
             onDetach={detach}
             onFocusFile={focusNode}
             onFocusFolder={focusFolder}
-            onOpenPath={openPath}
+            onReview={showReview}
           />
         )}
 
@@ -1070,7 +1132,11 @@ export default function App() {
             onDockWidth={setDockWidth}
             onPlace={place}
             onRaise={raise}
-            onDetach={(id) => (id === CLAUDE_WINDOW ? toggleClaude() : detach(id))}
+            onDetach={(id) => {
+              if (id === CLAUDE_WINDOW) toggleClaude()
+              else if (id === REVIEW_WINDOW) showReview(null)
+              else detach(id)
+            }}
           />
           </div>
         </main>

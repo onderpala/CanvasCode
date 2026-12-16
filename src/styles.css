@@ -1831,3 +1831,97 @@ body:has(.context-menu) .menubar {
 .changes__removed {
   color: var(--bad);
 }
+
+/* --- Changed lines -------------------------------------------------------- */
+
+.line-added {
+  background: color-mix(in srgb, var(--good) 14%, transparent);
+}
+
+.line-removed {
+  box-shadow: inset 0 1.5px 0 0 var(--bad);
+}
+
+.line-removed.is-below {
+  box-shadow: inset 0 -1.5px 0 0 var(--bad);
+}
+
+/* The diff view has colours of its own. */
+.review :is(.line-added, .line-removed) {
+  background: none;
+  box-shadow: none;
+}
+
+.line-mark {
+  width: 3px !important;
+  margin-left: 2px;
+}
+
+.line-mark.is-added {
+  background: var(--good);
+}
+
+.line-mark.is-replaced {
+  background: linear-gradient(var(--bad) 3px, var(--good) 3px);
+}
+
+.line-mark.is-removed {
+  background: linear-gradient(var(--bad) 4px, transparent 4px);
+}
+
+.file-node__changes {
+  display: flex;
+  gap: 5px;
+  flex: none;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.file-node__changes:hover {
+  background: var(--accent-soft);
+}
+
+.review {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.review__editor {
+  flex: 1;
+  min-height: 0;
+}
+
+.review__foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 6px 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.review__position {
+  flex: 1;
+  padding-left: 4px;
+  overflow: hidden;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.button.is-primary {
+  border-color: var(--accent-strong);
+  background: var(--accent-strong);
+  color: #fff;
+}
+
+.button.is-primary:hover {
+  background: var(--accent);
+}

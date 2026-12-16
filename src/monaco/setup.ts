@@ -57,6 +57,12 @@ monaco.editor.defineTheme('canvascode', {
     'editor.lineHighlightBackground': '#182233',
     'editorLineNumber.foreground': '#52627c',
     'editorLineNumber.activeForeground': '#c6d4ea',
+    'editorOverviewRuler.addedForeground': '#5ee08b',
+    'editorOverviewRuler.deletedForeground': '#ff8080',
+    'diffEditor.insertedLineBackground': '#5ee08b1c',
+    'diffEditor.insertedTextBackground': '#5ee08b30',
+    'diffEditor.removedLineBackground': '#ff80801c',
+    'diffEditor.removedTextBackground': '#ff808030',
   },
 })
 
@@ -70,6 +76,8 @@ monaco.editor.defineTheme('canvascode-light', {
     'editor.lineHighlightBackground': '#efe8d8',
     'editorLineNumber.foreground': '#b0a58f',
     'editorLineNumber.activeForeground': '#4a5064',
+    'editorOverviewRuler.addedForeground': '#167a43',
+    'editorOverviewRuler.deletedForeground': '#b3362e',
   },
 })
 monaco.editor.setTheme('canvascode')

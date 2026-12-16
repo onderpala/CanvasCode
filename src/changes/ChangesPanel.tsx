@@ -16,7 +16,7 @@ export async function undoChanges(paths: string[]): Promise<void> {
 }
 
 /** Files changed by Claude or another program, to keep or undo. */
-export function ChangesPanel({ onOpen }: { onOpen: (path: string) => void }) {
+export function ChangesPanel({ onReview }: { onReview: (path: string) => void }) {
   const byPath = useChanges((s) => s.byPath)
   const changes = Object.values(byPath)
   if (changes.length === 0) return null
@@ -36,19 +36,19 @@ export function ChangesPanel({ onOpen }: { onOpen: (path: string) => void }) {
       </div>
       <div className="changes__list">
         {changes.map((change) => (
-          <Row key={change.path} change={change} onOpen={onOpen} />
+          <Row key={change.path} change={change} onReview={onReview} />
         ))}
       </div>
     </section>
   )
 }
 
-function Row({ change, onOpen }: { change: Change; onOpen: (path: string) => void }) {
+function Row({ change, onReview }: { change: Change; onReview: (path: string) => void }) {
   const { path, name, folder, added, removed } = change
   const kind = changeKind(change)
   return (
-    <div className="changes__row" title={path}>
-      <button type="button" className="changes__file" disabled={kind === 'deleted'} onClick={() => onOpen(path)}>
+    <div className="changes__row" title={`Review ${path}`}>
+      <button type="button" className="changes__file" onClick={() => onReview(path)}>
         <span className={`change-letter is-${kind}`} title={KIND_TITLE[kind]}>
           {KIND_LETTER[kind]}
         </span>

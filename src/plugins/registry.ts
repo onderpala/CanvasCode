@@ -8,6 +8,7 @@
 
 export type PluginId =
   | 'claude-code'
+  | 'change-highlights'
   | 'gpu-canvas'
   | 'folder-regions'
   | 'minimap'
@@ -32,6 +33,14 @@ export const PLUGIN_LIST: PluginDef[] = [
       'Runs your own Claude Code in a window, tells it which cards are selected and shows its edits on the canvas.',
     version: '1.0.0',
     category: 'Agent',
+    defaultEnabled: true,
+  },
+  {
+    id: 'change-highlights',
+    name: 'Change Highlights',
+    description: 'Colours the lines that Claude or another program changed, on cards and in editors.',
+    version: '1.0.0',
+    category: 'Overlay',
     defaultEnabled: true,
   },
   {

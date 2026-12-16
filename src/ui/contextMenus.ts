@@ -24,6 +24,8 @@ export interface BoardOps {
   showOnly: (targets: Target[]) => void
   focusFile: (id: string) => void
   focusFolder: (path: string) => void
+  /** Compare a changed file with how it was. */
+  review: (path: string) => void
   run: (action: AppAction) => void
 }
 
@@ -63,7 +65,7 @@ export function filesMenu(files: ExplorerFile[], ops: BoardOps): ContextMenuGrou
   const [file] = files
   const many = files.length > 1
   const hidden = files.every((f) => ops.hidden.has(f.id))
-  if (!many && ops.attached.has(file.id)) return [attachedItems(file, ops), ...fileItems(files)]
+  if (!many && ops.attached.has(file.id)) return [attachedItems(file, ops), ...fileItems(files, ops)]
   return [
     [
       ...(many ? [] : [item('Zoom to File', () => ops.focusFile(file.id))]),
@@ -73,7 +75,7 @@ export function filesMenu(files: ExplorerFile[], ops: BoardOps): ContextMenuGrou
       item(many ? 'Show Only These Files' : 'Show Only This File', () => ops.showOnly(targets)),
     ],
     many ? [] : [item('Attach to Screen', () => ops.attach(file.id), { shortcut: 'A' })],
-    ...fileItems(files),
+    ...fileItems(files, ops),
   ]
 }
 
@@ -81,14 +83,12 @@ function attachedItems(file: ExplorerFile, ops: BoardOps): ContextMenuItem[] {
   const side = ops.attached.get(file.id)
   return [
     item('Return to Canvas', () => ops.detach(file.id)),
-    ...(side !== 'left' ? [item('Dock Left', () => ops.dock(file.id, 'left'))] : []),
-    ...(side !== 'right' ? [item('Dock Right', () => ops.dock(file.id, 'right'))] : []),
-    ...(side ? [item('Float', () => ops.dock(file.id, null))] : []),
+    ...dockItems(side ?? null, ops, file.id),
   ]
 }
 
 /** What can be done with files wherever they are shown. */
-function fileItems(files: ExplorerFile[]): ContextMenuGroups {
+function fileItems(files: ExplorerFile[], ops: BoardOps): ContextMenuGroups {
   const [file] = files
   const many = files.length > 1
   const { unsaved } = useApp.getState()
@@ -97,7 +97,7 @@ function fileItems(files: ExplorerFile[]): ContextMenuGroups {
   const changed = files.map((f) => f.path).filter((path) => path in byPath)
   return [
     changed.length > 0
-      ? [item('Keep Changes', () => keepChanges(changed)), item('Undo Changes…', () => void undoChanges(changed))]
+      ? [item('Review Changes', () => ops.review(changed[0])), item('Keep Changes', () => keepChanges(changed)), item('Undo Changes…', () => void undoChanges(changed))]
       : [],
     modified.length > 0
       ? [item('Save', () => void (async () => {
@@ -172,6 +172,18 @@ export function boardMenu(ops: BoardOps): ContextMenuGroups {
   ]
 }
 
+const dockItems = (side: Side | null, ops: Pick<BoardOps, 'dock'>, id: string): ContextMenuItem[] => [
+  ...(side !== 'left' ? [item('Dock Left', () => ops.dock(id, 'left'))] : []),
+  ...(side !== 'right' ? [item('Dock Right', () => ops.dock(id, 'right'))] : []),
+  ...(side ? [item('Float', () => ops.dock(id, null))] : []),
+]
+
+/** For the window comparing a changed file. */
+export const reviewMenu = (side: Side | null, ops: BoardOps, id: string): ContextMenuGroups => [
+  textMenu(),
+  dockItems(side, ops, id),
+]
+
 /** For the Claude Code window, docked on `side` or floating. */
 export function claudeMenu(side: Side | null, ops: Pick<BoardOps, 'dock' | 'run'>, id: string): ContextMenuGroups {
   const terminal = claudeTerminal()
@@ -180,11 +192,7 @@ export function claudeMenu(side: Side | null, ops: Pick<BoardOps, 'dock' | 'run'
       ...(terminal.hasSelection() ? [item('Copy', () => terminal.copy(), { shortcut: 'Ctrl+C' })] : []),
       item('Paste', () => void terminal.paste(), { shortcut: 'Ctrl+V' }),
     ],
-    [
-      ...(side !== 'left' ? [item('Dock Left', () => ops.dock(id, 'left'))] : []),
-      ...(side !== 'right' ? [item('Dock Right', () => ops.dock(id, 'right'))] : []),
-      ...(side ? [item('Float', () => ops.dock(id, null))] : []),
-    ],
+    dockItems(side, ops, id),
     [
       item('Hide Claude Code', () => ops.run('toggle-claude'), { shortcut: 'Ctrl+J' }),
       ...(useClaude.getState().status === 'running' ? [item('Start Over', stopClaude)] : []),

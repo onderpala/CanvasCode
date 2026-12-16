@@ -38,8 +38,8 @@ interface ExplorerProps {
   onDetach: (id: string) => void
   onFocusFile: (id: string) => void
   onFocusFolder: (path: string) => void
-  /** Show a file given its path. */
-  onOpenPath: (path: string) => void
+  /** Compare a changed file with how it was. */
+  onReview: (path: string) => void
 }
 
 type Row =
@@ -92,7 +92,7 @@ export const Explorer = memo(function Explorer({
   onDetach,
   onFocusFile,
   onFocusFolder,
-  onOpenPath,
+  onReview,
 }: ExplorerProps) {
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(NOTHING)
@@ -388,7 +388,7 @@ export const Explorer = memo(function Explorer({
           </div>
         )}
       </div>
-      <ChangesPanel onOpen={onOpenPath} />
+      <ChangesPanel onReview={onReview} />
     </aside>
   )
 })

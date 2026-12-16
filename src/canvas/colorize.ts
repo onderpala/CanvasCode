@@ -1,4 +1,5 @@
 import { monaco } from '../monaco/setup'
+import { countChangedLines, type Hunk } from '../changes/lineDiff'
 import { HEADER_HEIGHT } from './languages'
 
 /**
@@ -155,6 +156,8 @@ export interface CardPaint {
   height: number
   light: boolean
   metrics: boolean
+  /** Changed lines to colour, if any. */
+  hunks: Hunk[] | null
   texWidth: number
   texHeight: number
 }
@@ -182,11 +185,25 @@ export async function paintCard(card: CardPaint): Promise<HTMLCanvasElement> {
   ctx.textBaseline = 'middle'
   ctx.font = FONT
   let nameWidth = card.width - 30
+  const green = card.light ? '#167a43' : '#5ee08b'
+  const red = card.light ? '#b3362e' : '#ff8080'
+  let right = card.width - 8
+  if (card.hunks) {
+    const { added, removed } = countChangedLines(card.hunks)
+    ctx.textAlign = 'right'
+    for (const [label, color] of [[`−${removed}`, red], [`+${added}`, green]]) {
+      ctx.fillStyle = color
+      ctx.fillText(label, right, HEADER_HEIGHT / 2 + 1)
+      right -= ctx.measureText(label).width + 6
+    }
+    ctx.textAlign = 'left'
+    nameWidth = right - 24
+  }
   if (card.metrics) {
     const label = `${countLines(card.source)} ln · ${formatCount(card.source.length)} ch`
     ctx.fillStyle = card.light ? '#6d6758' : '#8b9ab4'
     ctx.textAlign = 'right'
-    ctx.fillText(label, card.width - 8, HEADER_HEIGHT / 2 + 1)
+    ctx.fillText(label, right, HEADER_HEIGHT / 2 + 1)
     ctx.textAlign = 'left'
     nameWidth -= ctx.measureText(label).width + 8
   }
@@ -194,8 +211,39 @@ export async function paintCard(card: CardPaint): Promise<HTMLCanvasElement> {
   ctx.fillText(ellipsize(ctx, card.name, nameWidth), 22, HEADER_HEIGHT / 2 + 1)
 
   ctx.translate(0, HEADER_HEIGHT)
+  if (card.hunks) drawChanges(ctx, card.hunks, card, countLines(card.source), green, red)
   drawRuns(ctx, lines, card.width, card.height - HEADER_HEIGHT)
   return cardCanvas
+}
+
+/** Coloured lines behind the text, and a strip at the right with the whole file's changes. */
+function drawChanges(
+  ctx: CanvasRenderingContext2D,
+  hunks: Hunk[],
+  card: CardPaint,
+  lineCount: number,
+  green: string,
+  red: string,
+): void {
+  const { width } = card
+  const height = card.height - HEADER_HEIGHT
+  for (const { start, added, removed } of hunks) {
+    const y = PAD_Y + (start - 1) * LINE_HEIGHT
+    ctx.fillStyle = added > 0 ? green : red
+    if (y < height) {
+      ctx.globalAlpha = added > 0 ? 0.18 : 0.8
+      ctx.fillRect(0, added > 0 ? y : y - 1, width, added > 0 ? Math.min(added * LINE_HEIGHT, height - y) : 2)
+      ctx.globalAlpha = 1
+      if (added > 0) ctx.fillRect(0, y, 3, Math.min(added * LINE_HEIGHT, height - y))
+      if (added > 0 && removed.length > 0) {
+        ctx.fillStyle = red
+        ctx.fillRect(0, y - 1, 3, 4)
+        ctx.fillStyle = green
+      }
+    }
+    const top = Math.min(((start - 1) / lineCount) * height, height - 4)
+    ctx.fillRect(width - 5, top, 5, Math.max(4, Math.min((added / lineCount) * height, height - top)))
+  }
 }
 
 /** Without splitting the whole file, which may be hundreds of kilobytes. */

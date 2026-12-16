@@ -186,9 +186,14 @@ The window is laid out as an application shell around the canvas:
   Claude Code reports its steps through hooks to a server on `127.0.0.1` that
   only accepts this session's token (`electron/claude.ts`).
 - **Changed files** — every file changed by Claude or another program is listed
-  under the Explorer with its line counts, and framed in orange, until you keep
-  or undo the change. Undo goes back to the version before the first change; new
-  files go to the trash. The list starts over when the folder is opened again.
+  under the Explorer and framed in orange, until you keep or undo the change.
+  Changed lines are green on cards and in editors, a red line marks where lines
+  were removed (hover it to read them), and a strip at the right edge shows where
+  in the file the changes are. Click a file in the list, or the counts on its
+  card, to compare it with the version before the first change: step through all
+  changes with ‹ ›, put one part back with the arrow between the two sides, or
+  keep or undo the whole file. New files that are undone go to the trash. The
+  list starts over when the folder is opened again.
 - **Attaching files to the screen** — the pin on a card, *Attach to Screen* in
   the right-click menu, or `A`. The file moves into a window that stays put
   while the canvas moves. Drag its title bar anywhere; drop it at the left or

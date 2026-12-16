@@ -52,7 +52,7 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
   )
   const settledZoom = mode === 'counter' ? liveSettledZoom : 1
   const baseFontSize = useApp((s) => s.baseFontSize)
-  const { setNodeSize, attach } = useContext(NodeActionsContext)
+  const { setNodeSize, attach, review } = useContext(NodeActionsContext)
 
   const hostRef = useRef<HTMLDivElement | null>(null)
   const workRef = useRef<WorkHandle | null>(null)
@@ -60,7 +60,8 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
   const [owner] = useState(() => newOwnerKey('node', id))
   const accentsOn = useApp((s) => !!s.plugins['language-accents'])
   const unsaved = useApp((s) => data.path in s.unsaved)
-  const changed = useChanges((s) => data.path in s.byPath)
+  const highlights = useApp((s) => !!s.plugins['change-highlights'])
+  const change = useChanges((s) => (highlights ? s.byPath[data.path] : undefined))
   const editing = useClaude((s) => s.editing.includes(data.path))
   const lineMetrics = useApp((s) => !!s.plugins['line-metrics'])
 
@@ -129,7 +130,7 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
 
   return (
     <div
-      className={`file-node tier-${tier}${selected ? ' selected' : ''}${editing ? ' is-editing' : changed ? ' is-changed' : ''}`}
+      className={`file-node tier-${tier}${selected ? ' selected' : ''}${editing ? ' is-editing' : change ? ' is-changed' : ''}`}
       style={rootStyle}
       aria-label={data.name}
     >
@@ -153,6 +154,20 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
           <span className="file-node__metrics" title="Lines · characters">
             {lineCount} ln · {formatCount(data.content.length)} ch
           </span>
+        )}
+        {change && (
+          <button
+            type="button"
+            className="file-node__changes nodrag nopan"
+            title="Review the changes"
+            onClick={(e) => {
+              e.stopPropagation()
+              review(data.path)
+            }}
+          >
+            <span className="changes__added">+{change.added}</span>
+            <span className="changes__removed">−{change.removed}</span>
+          </button>
         )}
         <span className="file-node__tier">{tier}</span>
         <button

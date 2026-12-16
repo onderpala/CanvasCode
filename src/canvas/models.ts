@@ -33,6 +33,14 @@ export function onModelChange(listener: ChangeListener): () => void {
   return () => changeListeners.delete(listener)
 }
 
+const creationListeners = new Set<ChangeListener>()
+
+/** Notified with the file path when a file gets a buffer. */
+export function onModelCreated(listener: ChangeListener): () => void {
+  creationListeners.add(listener)
+  return () => creationListeners.delete(listener)
+}
+
 /**
  * Version of each buffer that matches the disk. Monaco's alternative version id
  * returns to an earlier value on undo, so undoing back to the saved text counts
@@ -139,6 +147,7 @@ export function getModel(path: string, content: string, language: string): monac
     changeListeners.forEach((listener) => listener(path))
   })
   reportModels()
+  creationListeners.forEach((listener) => listener(path))
   return model
 }
 
