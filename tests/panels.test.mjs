@@ -78,3 +78,30 @@ test('cards of mixed sizes are laid out without overlap, and tighter than in a g
     (Math.max(...rects.map((r) => r.y + r.height)) - Math.min(...rects.map((r) => r.y)))
   assert.ok(area < 60 * 948 * 1448 * 0.5)
 })
+
+test('from far away, the nearest card or its folder is taken hold of', async () => {
+  const { createServer } = await import('vite')
+  const server = await createServer({ configFile: false, server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' })
+  try {
+    const { farTarget } = await server.ssrLoadModule('/src/canvas/farTarget.ts')
+    const card = (id, x, y, selected = false) => ({ id, name: id, folder: 'p/src', selected, rect: { x, y, width: 500, height: 400 } })
+    const region = (path, depth, x, y, width, height) => ({ path, label: path, depth, x, y, width, height, header: 60, hue: null, fileIds: ['a', 'b'] })
+    const cards = [card('a', 100, 200), card('b', 700, 200)]
+    const regions = [region('p', 0, 0, 0, 2000, 1000), region('p/src', 1, 50, 100, 1300, 600)]
+    const at = (x, y, zoom, list = cards, panels = []) => {
+      const hit = farTarget(x, y, zoom, list, regions, panels)
+      return hit && `${hit.kind}:${hit.id}`
+    }
+    assert.equal(at(300, 300, 0.1), 'card:a')
+    assert.equal(at(640, 300, 0.1), 'card:a', 'near is enough')
+    assert.equal(at(660, 300, 0.1), 'card:b', 'the nearer one wins')
+    assert.equal(at(700, 130, 0.1), 'folder:p/src')
+    assert.equal(at(1700, 20, 0.1), 'folder:p')
+    assert.equal(at(1700, 800, 0.1), null, 'empty canvas still pans')
+    assert.equal(at(300, 300, 0.02), 'folder:p/src', 'specks move with their folder')
+    assert.equal(at(300, 300, 0.1, [card('a', 100, 200, true), card('b', 100, 200)]), 'card:a', 'selected is on top')
+    assert.equal(at(300, 300, 0.1, cards, [{ id: 't', title: 'T', rect: { x: 250, y: 250, width: 500, height: 500 } }]), 'panel:t')
+  } finally {
+    await server.close()
+  }
+})

@@ -13,6 +13,8 @@ import { changeKind, useChanges } from '../changes/changes'
 import { ChangesPanel, KIND_LETTER } from '../changes/ChangesPanel'
 import { languageBadge, languageColor } from '../canvas/languages'
 import type { Target } from '../canvas/visibility'
+import { IgnoreBar } from '../ignore/IgnoreDialog'
+import { PluginBadges } from '../plugins/PluginBadges'
 import { PinIcon } from '../screen/ScreenLayer'
 import { selectTier, useApp } from '../store'
 
@@ -40,6 +42,8 @@ interface ExplorerProps {
   onFocusFolder: (path: string) => void
   /** Compare a changed file with how it was. */
   onReview: (path: string) => void
+  /** Decide on files that look like noise. */
+  onIgnored: () => void
 }
 
 type Row =
@@ -93,11 +97,13 @@ export const Explorer = memo(function Explorer({
   onFocusFile,
   onFocusFolder,
   onReview,
+  onIgnored,
 }: ExplorerProps) {
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(NOTHING)
   const [cursor, setCursor] = useState<string | null>(null)
   const accents = useApp((s) => !!s.plugins['language-accents'])
+  const ignoreOn = useApp((s) => !!s.plugins['auto-ignore'])
   const listRef = useRef<HTMLDivElement | null>(null)
   const [scroll, setScroll] = useState({ top: 0, height: 800 })
 
@@ -388,6 +394,7 @@ export const Explorer = memo(function Explorer({
           </div>
         )}
       </div>
+      {ignoreOn && <IgnoreBar onOpen={onIgnored} />}
       <ChangesPanel onReview={onReview} />
     </aside>
   )
@@ -401,6 +408,7 @@ function FileMarks({ file }: { file: ExplorerFile }) {
   return (
     <>
       {kind && <span className={`change-letter is-${kind}`}>{KIND_LETTER[kind]}</span>}
+      <PluginBadges path={file.path} />
       {unsaved && <span className="explorer__unsaved" title="Unsaved changes" />}
       {live && <span className="explorer__live" title="Open in a live editor" />}
     </>

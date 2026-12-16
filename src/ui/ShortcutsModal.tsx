@@ -19,6 +19,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ['A', 'Attach the selected file to the screen (in the Explorer: attach or return the current file)'],
   ['Shift + H', 'Show all hidden files'],
   ['Right-click', 'Menu for a file, folder, editor or panel'],
+  ['Space + drag, or middle button', 'Move the canvas, also over files'],
   ['Ctrl/Cmd + = / −', 'Zoom in / out'],
   ['Ctrl/Cmd + 0', 'Reset zoom to 100%'],
   ['?', 'Show this dialog'],

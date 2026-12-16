@@ -3,12 +3,13 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { leaveAppImage } from './appimage'
-import { ClaudeSession, describeBoard, findClaude, suggestMessage } from './claude'
+import { ClaudeSession, commandLine, describeBoard, findClaude, sortFiles, suggestMessage } from './claude'
 import { clone, cloneName, Repository, type GitStatus } from './git'
 import { GitHub } from './github'
+import { Plugins } from './plugins'
 import { guardPreview } from './preview'
 import { homeFolder, ShellSession } from './shell'
-import { Workspace, type LoadedFile, type OpenedFolder } from './workspace'
+import { MAX_FILES, Workspace, type LoadedFile, type OpenedFolder } from './workspace'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 leaveAppImage(process.env)
@@ -20,6 +21,7 @@ const RENDERER_DIR = path.join(__dirname, '../dist')
 // so production builds are served from a custom scheme instead of loadFile().
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+  { scheme: 'plugin', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ])
 
 let workspace: Workspace | null = null
@@ -31,9 +33,13 @@ let board = { selected: [] as string[], unsaved: [] as string[], element: null a
 /** Open terminals, by the number the page gave them. */
 const shells = new Map<number, ShellSession>()
 
+/** Told apart, as starting one can take a moment in which all are ended. */
+let shellGeneration = 0
+
 function stopShells(): void {
   for (const shell of shells.values()) shell.stop()
   shells.clear()
+  shellGeneration++
 }
 
 const runningCommands = () => [...shells.values()].flatMap((shell) => shell.running ?? [])
@@ -317,6 +323,68 @@ answer('github:clone', async (event, url: string): Promise<OpenedFolder | null> 
   return openWorkspace(win, folder)
 })
 
+// --- Plugins -----------------------------------------------------------------
+
+const plugins = new Plugins(path.join(app.getPath('userData'), 'plugins'), (list) => broadcast('plugins:changed', list))
+const pluginProgress = (line: string) => broadcast('plugins:progress', line)
+
+answer('plugins:list', async () => ({ installed: await plugins.start(), examples: plugins.examples }))
+answer('plugins:create', (_event, name: string, request: string) => plugins.create(String(name), String(request)))
+answer('plugins:add-example', (_event, id: string) => plugins.addExample(id))
+answer('plugins:install', async (_event, address: string) =>
+  plugins.install(String(address).trim(), await github.access(), pluginProgress),
+)
+/** Null when the user cancels. */
+answer('plugins:install-folder', async (event): Promise<string | null> => {
+  const result = await dialog.showOpenDialog(senderWindow(event), {
+    title: 'Choose the folder of the plugin', buttonLabel: 'Install', properties: ['openDirectory'],
+  })
+  return result.canceled || !result.filePaths[0] ? null : plugins.installFrom(result.filePaths[0])
+})
+answer('plugins:update', async (_event, id: string) => plugins.update(id, await github.access()))
+answer('plugins:remove', async (event, id: string): Promise<boolean> => {
+  const folder = plugins.folder(id)
+  const { response } = await dialog.showMessageBox(senderWindow(event), {
+    type: 'warning', message: `Remove the plugin “${id}”?`, detail: 'Its folder moves to the trash.',
+    buttons: ['Remove', 'Cancel'], defaultId: 1, cancelId: 1,
+  })
+  if (response === 1) return false
+  // A link to a plugin kept elsewhere: only the link goes.
+  if ((await fs.lstat(folder)).isSymbolicLink()) await fs.unlink(folder)
+  else await shell.trashItem(folder)
+  await plugins.removed()
+  return true
+})
+answer('plugins:reveal', async (_event, id: string | null) => {
+  await shell.openPath(id === null ? plugins.root : plugins.folder(id))
+})
+/** Open a plugin as the folder on the canvas, to work on it there. Null when the user cancels. */
+answer('plugins:open', async (event, id: string): Promise<OpenedFolder | null> => {
+  const folder = await fs.realpath(plugins.folder(id))
+  const win = senderWindow(event)
+  return (await confirmDiscard(win)) ? openWorkspace(win, folder) : null
+})
+ipcMain.on('plugins:log', (_event, id: string, line: string) => void plugins.log(id, String(line)).catch(() => {}))
+
+const PLUGIN_TASK =
+  'Read .canvascode/GUIDE.md, then .canvascode/REQUEST.md if it exists. Build the CanvasCode plugin in this folder as the request says. ' +
+  'The plugin is turned on and reloads each time you save, and what goes wrong in it is written to .canvascode/log.txt. ' +
+  'Without a request, read the plugin and ask me what to change.'
+
+/** Claude Code in the folder of a plugin, with the guide at hand. */
+async function pluginAgent(id: string) {
+  const command = await findClaude()
+  if (!command) throw new Error('Claude Code is not installed.')
+  const cwd = await plugins.writeHelp(id)
+  return {
+    cwd: await fs.realpath(cwd),
+    // Edits need no question each: this folder only has the plugin. Commands still do.
+    program: { name: 'Claude Code', ...commandLine(command, ['--permission-mode', 'acceptEdits', PLUGIN_TASK]) },
+  }
+}
+
+answer('ignore:ask', (_event, names: string[]) => sortFiles(names.filter((n) => typeof n === 'string').slice(0, MAX_FILES)))
+
 // --- Claude Code -------------------------------------------------------------
 
 type ClaudeStart = { status: 'running' } | { status: 'missing' } | { status: 'failed'; message: string }
@@ -389,16 +457,20 @@ ipcMain.on('claude:focus', (event, focused: boolean) => {
 
 ipcMain.handle(
   'terminal:start',
-  (event, { id, cols, rows }: { id: number; cols: number; rows: number }): string | null => {
+  async (event, { id, cols, rows, plugin }: { id: number; cols: number; rows: number; plugin?: string }): Promise<string | null> => {
     shells.get(id)?.stop()
     const page = event.sender
     const report = (message: object) => {
       if (shells.get(id) === shell && !page.isDestroyed()) page.send('terminal:event', { id, ...message })
     }
     let shell: ShellSession
+    const generation = shellGeneration
     try {
+      const agent = plugin === undefined ? undefined : await pluginAgent(plugin)
+      if (generation !== shellGeneration) return 'The folder was closed.'
       shell = new ShellSession({
-        cwd: workspace?.root ?? homeFolder(),
+        cwd: agent?.cwd ?? workspace?.root ?? homeFolder(),
+        program: agent?.program,
         cols,
         rows,
         onData: (data) => report({ type: 'data', data }),
@@ -666,6 +738,8 @@ app.whenReady().then(() => {
     }
     return net.fetch(pathToFileURL(resolved).toString())
   })
+
+  protocol.handle('plugin', (request) => plugins.serve(new URL(request.url)))
 
   createWindow()
 

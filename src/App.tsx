@@ -8,6 +8,7 @@ import {
   type MouseEvent,
   type PointerEvent,
 } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ReactFlow,
   ControlButton,
@@ -26,7 +27,7 @@ import { OverlayLayer } from './canvas/OverlayLayer'
 import { Stats } from './ui/Stats'
 import { AppMenuBar } from './ui/AppMenuBar'
 import { Explorer, type ExplorerFile } from './ui/Explorer'
-import { PluginsPanel } from './ui/PluginsPanel'
+import { PluginsPanel, type PluginActions } from './ui/PluginsPanel'
 import { ShortcutsModal } from './ui/ShortcutsModal'
 import type { AppAction } from './ui/actions'
 import { ContextMenu, type ContextMenuState } from './ui/ContextMenu'
@@ -63,7 +64,7 @@ import { runHitTest } from './canvas/hitTest'
 import { NodeActionsContext } from './canvas/nodeActions'
 import { applyMonacoTheme } from './monaco/theme'
 import { FileWindow, windowOwner } from './screen/FileWindow'
-import { dockSize, ScreenLayer, type ScreenWindow } from './screen/ScreenLayer'
+import { maxDock, ScreenLayer, type ScreenWindow } from './screen/ScreenLayer'
 import { firstPlacement, floatAt, type Placement, type Side } from './screen/placement'
 import { firstNewLine, recordDiskChanges } from './changes/changes'
 import { startHighlights } from './changes/highlights'
@@ -73,7 +74,7 @@ import { claudeTerminal, noteDiskChange, resetClaude, stopClaude, useClaude, typ
 import { CanvasPanels, type PanelView } from './panels/CanvasPanels'
 import { around, besideBoard, settle as settlePanelsBeside } from './panels/geometry'
 import {
-  activatePanel, addTerminal, canvasPanels, CLAUDE_PANEL, dropTerminals, front, getPanel, PREVIEW_PANEL, raisePanel,
+  activatePanel, addTerminal, canvasPanels, CLAUDE_PANEL, dropTerminals, front, getPanel, needPluginPanel, pluginPanel, PREVIEW_PANEL, raisePanel,
   removePanel, updatePanel, usePanels, WIDE_DOCK, type Panel,
 } from './panels/panels'
 import { describePicked } from './preview/picker'
@@ -81,15 +82,28 @@ import { openInPreview, usePreview } from './preview/preview'
 import { PreviewWindow, reloadFocusedPreview } from './preview/PreviewWindow'
 import { endTerminal, terminalView } from './terminal/terminals'
 import { ServerButton, TerminalWindow } from './terminal/TerminalWindow'
+import { findSuggestions, ignoredPaths, openProject, remember, useIgnore } from './ignore/ignore'
+import { IgnoreDialog } from './ignore/IgnoreDialog'
+import { ignore, keep, learnHidden, learnShown, learnUsed } from './ignore/learn'
+import { emit, noteEdit, runCommand, setPluginBoard } from './plugins/host'
+import { CreateDialog, InstallDialog } from './plugins/PluginDialogs'
+import { PluginFrame, PluginScripts } from './plugins/PluginFrame'
+import { allowPlugin, isRunning, startPlugins, usePlugins, type Outcome, type PluginsBridge } from './plugins/plugins'
+import type { PluginInfo } from './plugins/manifest'
 import { DEFAULT_SIZE, fitSize, type CardSize } from './canvas/fitSize'
 import { refreshGitSoon, resetGit, startGit, type GitBridge, type GitHubBridge } from './git/git'
 import { GitHubDialog } from './git/GitHubDialog'
 import { compareWithCommit, GIT_WINDOW, GitWindow } from './git/GitWindow'
 import { languageColor } from './canvas/languages'
+import { FarGrab } from './canvas/FarGrab'
+import type { FarTarget } from './canvas/farTarget'
+import { centreOn, CLEAR_VIEW, clearView, frame, MAX_ZOOM, MIN_ZOOM, useCovered } from './canvas/view'
+import { SideDock, sideWidth } from './ui/SideDock'
+import { INITIAL_WIDTHS, storedWidths, storeWidths, type PanelWidths } from './ui/panelWidths'
 import { MiniMapCanvas } from './canvas/MiniMapCanvas'
 import { FolderRegions } from './canvas/FolderRegions'
 import { computeFolderRegions, FILE_GAP, findFreeSpot, folderHues, type FolderRegion } from './canvas/folders'
-import { hiddenIds, NO_RULES, onlyShowing, withHidden, type HideRules, type Target } from './canvas/visibility'
+import { hiddenIds, NO_RULES, onlyShowing, withHidden, type FileRef, type HideRules, type Target } from './canvas/visibility'
 import { nodeAt, nodeHeight, nodeWidth, useBoard } from './canvas/board'
 import { byPath, layoutNodes, placeByFolder, placeReturning, toItem } from './canvas/placeByFolder'
 import { SceneLayer } from './canvas/SceneLayer'
@@ -115,13 +129,15 @@ interface CanvasBridge {
     onEvent: (callback: (event: ClaudeEvent) => void) => () => void
   }
   terminal: {
-    start: (options: { id: number; cols: number; rows: number }) => Promise<string | null>
+    start: (options: { id: number; cols: number; rows: number; plugin?: string }) => Promise<string | null>
     write: (id: number, data: string) => void
     drawn: (id: number, length: number) => void
     resize: (id: number, cols: number, rows: number) => void
     stop: (id: number) => Promise<boolean>
     onEvent: (callback: (event: unknown) => void) => () => void
   }
+  plugins: PluginsBridge
+  askIgnore: (names: string[]) => Promise<Outcome<string>>
   openOutside: (url: string) => void
   openFolder: () => Promise<OpenedFolder | null>
   closeFolder: () => Promise<boolean>
@@ -149,7 +165,6 @@ interface Attached {
 }
 
 const NOTHING_ATTACHED: Attached[] = []
-const DOCK_WIDTH = 440
 const GIT_WIDTH = 380
 const GIT_PLACEMENT: Placement = {
   x: 24, y: 24, fromRight: false, fromBottom: false, width: GIT_WIDTH, height: 560, dock: 'left',
@@ -167,6 +182,16 @@ function offBoard(rules: HideRules, attached: Attached[], files: ExplorerFile[])
   const ids = hiddenIds(rules, files)
   return attached.length > 0 ? new Set([...ids, ...attached.map((a) => a.id)]) : ids
 }
+
+/** A file or folder as the ignore rules know it: inside the project, folders with a '/' at the end. */
+const targetPath = (target: Target) =>
+  target.kind === 'file'
+    ? [...target.file.folder.split('/').slice(1), target.file.name].join('/')
+    : `${target.path.split('/').slice(1).join('/')}/`
+const pathInside = (file: FileRef) => targetPath({ kind: 'file', file })
+
+/** The sample shows one file twice under another name, but files on disk are named as on the card. */
+const toRef = ({ id, data }: FileNodeType): FileRef => ({ id, name: data.name, folder: data.folder })
 
 const nodeTypes = { file: FileNode }
 /** Breathing room around the board when fitting it, as a fraction of the viewport. */
@@ -187,6 +212,20 @@ const newCardSize = (text: string): CardSize =>
 const withSize = (node: FileNodeType, { width, height }: CardSize): FileNodeType => ({
   ...node, width, height, measured: { width, height }, data: { ...node.data, width, height },
 })
+
+/** What to leave off a board from the start: ignored before, and clear cases if those need no question. */
+function ignoreRules(board: FileNodeType[]): HideRules {
+  const refs = board.map((node) => ({ ref: toRef(node), path: pathInside(toRef(node)), text: node.data.content }))
+  const ignored = new Set(ignoredPaths())
+  if (useIgnore.getState().memory.auto) {
+    const sure = findSuggestions(refs, ignored).filter((g) => g.sure).flatMap((g) => g.paths)
+    if (sure.length > 0) remember((memory, root) => ignore(memory, root, sure))
+    for (const path of sure) ignored.add(path)
+  }
+  const targets = refs.filter(({ path }) => ignored.has(path)).map(({ ref }): Target => ({ kind: 'file', file: ref }))
+  // An empty canvas would look broken.
+  return targets.length < board.length ? withHidden(NO_RULES, targets, true) : NO_RULES
+}
 
 /** The board after files were edited, added or deleted by another program. */
 function applyChanges(
@@ -358,7 +397,7 @@ export default function App() {
   const fitBoard = useCallback((board: FileNodeType[], duration = 250) => {
     const [root] = computeFolderRegions(board.map(toItem), new Map())
     const all = around([...(root ? [root] : []), ...canvasPanels().map((p) => p.rect)])
-    if (all) void flowRef.current?.fitBounds(all, { padding: FIT_PADDING, duration })
+    if (all && flowRef.current) frame(flowRef.current, all, FIT_PADDING, duration)
   }, [])
 
   /** Make way for files that were laid out again. */
@@ -370,7 +409,7 @@ export default function App() {
   }, [])
 
   const focusRegion = useCallback((region: FolderRegion) => {
-    void flowRef.current?.fitBounds(region, { padding: FIT_PADDING, duration: 300 })
+    if (flowRef.current) frame(flowRef.current, region, FIT_PADDING, 300)
   }, [])
 
   const moveNodes = useCallback(
@@ -384,6 +423,17 @@ export default function App() {
         ),
       )
     },
+    [setNodes],
+  )
+
+  const selectCard = useCallback(
+    (id: string, add: boolean) =>
+      setNodes((nds) =>
+        nds.map((n) => {
+          const selected = n.id === id ? !(add && n.selected) : add && !!n.selected
+          return !!n.selected === selected ? n : { ...n, selected }
+        }),
+      ),
     [setNodes],
   )
 
@@ -420,9 +470,78 @@ export default function App() {
     [setNodes],
   )
 
+  /** By hand, which says something about what else to ignore. */
   const setHidden = useCallback(
-    (targets: Target[], hide: boolean) => applyRules(withHidden(rulesRef.current, targets, hide)),
+    (targets: Target[], hide: boolean) => {
+      applyRules(withHidden(rulesRef.current, targets, hide))
+      const paths = targets.map(targetPath)
+      remember((memory, root) =>
+        hide ? learnHidden(memory, root, paths) : learnShown(memory, root, paths, filesRef.current.map(pathInside)),
+      )
+    },
     [applyRules],
+  )
+
+  // --- Files left off the canvas because they look like noise ---------------
+  const ignoreOn = !!plugins['auto-ignore']
+  const ignoreMemory = useIgnore((s) => s.memory)
+  const ignoreAsked = useIgnore((s) => s.asked)
+  const [ignoreOpen, setIgnoreOpen] = useState(false)
+  const closeIgnore = useCallback(() => setIgnoreOpen(false), [])
+  const openIgnore = useCallback(() => setIgnoreOpen(true), [])
+
+  const setPathsHidden = useCallback(
+    (paths: string[], hide: boolean) => {
+      const wanted = new Set(paths)
+      const targets = filesRef.current.filter((f) => wanted.has(pathInside(f))).map((file): Target => ({ kind: 'file', file }))
+      if (targets.length > 0) applyRules(withHidden(rulesRef.current, targets, hide))
+    },
+    [applyRules],
+  )
+  const ignorePaths = useCallback(
+    (paths: string[]) => {
+      remember((memory, root) => ignore(memory, root, paths))
+      setPathsHidden(paths, true)
+    },
+    [setPathsHidden],
+  )
+
+  useEffect(() => {
+    if (!ignoreOn) {
+      useIgnore.setState({ groups: [] })
+      return
+    }
+    // Typing and moving cards change nothing here; a burst of new files is looked at once.
+    const timer = window.setTimeout(() => {
+      const contents = new Map(nodesRef.current.map((n) => [n.id, n.data.content]))
+      const files = filesRef.current.map((f) => ({ path: pathInside(f), text: contents.get(f.id) ?? '' }))
+      const gone = new Set(filesRef.current.filter((f) => offRef.current.has(f.id)).map(pathInside))
+      const groups = findSuggestions(files, gone)
+      const sure = useIgnore.getState().memory.auto ? groups.filter((g) => g.sure) : []
+      if (sure.length > 0) ignorePaths(sure.flatMap((g) => g.paths))
+      useIgnore.setState({ groups: groups.filter((g) => !sure.includes(g)) })
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [ignoreOn, ignoreMemory, ignoreAsked, explorerFiles, off, ignorePaths])
+
+  const ignoreWasOn = useRef(ignoreOn)
+  useEffect(() => {
+    if (ignoreWasOn.current === ignoreOn) return
+    ignoreWasOn.current = ignoreOn
+    setPathsHidden(ignoredPaths(), ignoreOn)
+  }, [ignoreOn, setPathsHidden])
+
+  // Editing a file says it matters.
+  useEffect(
+    () =>
+      useApp.subscribe((s, prev) => {
+        if (s.unsaved === prev.unsaved) return
+        for (const path of Object.keys(s.unsaved)) {
+          const file = path in prev.unsaved ? undefined : filesRef.current.find((f) => f.path === path)
+          if (file) remember((memory, root) => learnUsed(memory, root, pathInside(file)))
+        }
+      }),
+    [],
   )
 
   const showOnly = useCallback(
@@ -433,17 +552,23 @@ export default function App() {
     [applyRules, fitBoard, visibleNow],
   )
 
-  /** A new board: everything on it is visible and where the layout put it. */
+  /** A new board, laid out without the files that `rules` hide. */
   const startBoard = useCallback(
-    (board: FileNodeType[]) => {
-      layoutRef.current = { positions: new Map(board.map((n) => [n.id, n.position])), unplaced: new Set() }
+    (all: FileNodeType[], rules: HideRules = NO_RULES) => {
+      const gone = hiddenIds(rules, all.map(toRef))
+      const board = all.filter((n) => !gone.has(n.id))
+      if (gone.size > 0) {
+        const positions = layoutNodes(board)
+        for (const node of board) node.position = positions.get(node.id) ?? node.position
+      }
+      layoutRef.current = { positions: new Map(board.map((n) => [n.id, n.position])), unplaced: gone }
       deletedRef.current = new Map()
       setReview((r) => ({ ...r, path: null }))
       // Git can run programs named in a repository, so it waits to be asked for.
       setGitWindow((g) => ({ ...g, open: false }))
-      setRules(NO_RULES)
+      setRules(rules)
       setAttached(NOTHING_ATTACHED)
-      setNodes(board)
+      setNodes(all)
       setEdges([])
       beforeFitRef.current = new Map()
       settlePanels(board)
@@ -469,7 +594,8 @@ export default function App() {
       resetGit()
       setFolder(opened.name)
       const board = placeByFolder(opened.files.sort(byPath).map(fileItem))
-      startBoard(board)
+      openProject(opened.root)
+      startBoard(board, useApp.getState().plugins['auto-ignore'] ? ignoreRules(board) : NO_RULES)
       setTotalFiles(opened.total)
       notify(describeFolder(opened))
     },
@@ -501,6 +627,7 @@ export default function App() {
     dropTerminals()
     resetGit()
     setFolder(null)
+    openProject(null)
     startBoard(placeByFolder(generateNodes().map(({ id, data }) => ({ id, data: { ...data, ...newCardSize(data.content) } }))))
     setTotalFiles(0)
     useApp.getState().notify(null)
@@ -529,6 +656,7 @@ export default function App() {
           const names = [...kept, ...lost].map((path) => path.split(/[\\/]/).pop()).join(', ')
           notify(`${names} changed on disk. Your unsaved edits are kept; saving will ask before overwriting.`)
         }
+        for (const file of changes.changed) noteEdit(file.path)
         setNodes((nds) => applyChanges(nds, changes, new Set(lost), layoutRef.current.unplaced, deletedRef.current))
         const before = new Set(nodesRef.current.map((n) => n.data.path))
         const added = changes.changed.filter((f) => !before.has(f.path)).length
@@ -602,18 +730,28 @@ export default function App() {
 
   // --- Windows attached to the screen ----------------------------------------
   const workAreaRef = useRef<HTMLDivElement | null>(null)
-  const [dockWidths, setDockWidths] = useState<Record<Side, number>>({ left: DOCK_WIDTH, right: DOCK_WIDTH })
+  const [dockWidths, setDockWidths] = useState<PanelWidths>(storedWidths)
+  useEffect(() => {
+    const timer = window.setTimeout(() => storeWidths(dockWidths), 300)
+    return () => window.clearTimeout(timer)
+  }, [dockWidths])
   const setDockWidth = useCallback(
-    (side: Side, width: number) => setDockWidths((widths) => ({ ...widths, [side]: width })),
+    (side: keyof PanelWidths, width: number) => setDockWidths((widths) => ({ ...widths, [side]: width })),
     [],
   )
   const panels = usePanels((s) => s.panels)
-  const isOn = (panel: Panel) => !!plugins[PANEL_PLUGINS[panel.kind]]
+  const installedPlugins = usePlugins((s) => s.installed)
+  const allowedPlugins = usePlugins((s) => s.allowed)
+  const isOn = (panel: Panel) => {
+    if (panel.kind !== 'plugin') return !!plugins[PANEL_PLUGINS[panel.kind]]
+    const plugin = installedPlugins.find((p) => p.id === panel.plugin)
+    return !!plugin?.panel && isRunning(plugin, allowedPlugins)
+  }
   const shownPanels = panels.filter((p) => p.open && isOn(p))
   const claudeOpen = shownPanels.some((p) => p.kind === 'claude')
   const rightWide = shownPanels.some((p) => !p.onCanvas && p.placement.dock === 'right')
   useEffect(() => {
-    if (rightWide) setDockWidths((widths) => (widths.right === DOCK_WIDTH ? { ...widths, right: WIDE_DOCK } : widths))
+    if (rightWide) setDockWidths((widths) => (widths.right === INITIAL_WIDTHS.right ? { ...widths, right: WIDE_DOCK } : widths))
   }, [rightWide])
 
   /** Put a panel in front of the user, wherever it is. */
@@ -623,11 +761,11 @@ export default function App() {
     const inst = flowRef.current
     if (!panel) return
     if (panel.onCanvas && inst) {
-      const view = document.querySelector('.canvas-wrap')!.getBoundingClientRect()
+      const view = clearView()
       const { x, y, width, height } = panel.rect
       const zoom = Math.min(1, (view.width / width) * 0.9, (view.height / height) * 0.9)
       movedAtRef.current = Date.now()
-      void inst.setCenter(x + width / 2, y + height / 2, { zoom, duration: 300 })
+      centreOn(inst, x + width / 2, y + height / 2, zoom, 300)
       activatePanel(id)
       return
     }
@@ -656,6 +794,52 @@ export default function App() {
     [closePanel, showPanel],
   )
 
+  // --- Plugins ---------------------------------------------------------------
+  useEffect(startPlugins, [])
+  const [pluginDialog, setPluginDialog] = useState<'create' | 'install' | null>(null)
+  const closePluginDialog = useCallback(() => setPluginDialog(null), [])
+  useEffect(() => {
+    for (const { id, name } of installedPlugins) {
+      const panel = getPanel(pluginPanel(id))
+      if (panel && panel.title !== name) updatePanel(panel.id, { title: name })
+    }
+  }, [installedPlugins])
+
+  const openPluginPanel = useCallback(
+    (id: string) => {
+      const plugin = usePlugins.getState().installed.find((p) => p.id === id)
+      if (plugin?.panel) showPanel(needPluginPanel(plugin))
+    },
+    [showPanel],
+  )
+  const editPluginWithClaude = useCallback((plugin: PluginInfo) => showPanel(addTerminal(plugin).id), [showPanel])
+
+  /** On right away: the user just asked for it, and was told what it may do. */
+  const turnOnNew = useCallback(
+    (result: Outcome<string>): PluginInfo => {
+      if (!result.ok) throw new Error(result.message)
+      const plugin = usePlugins.getState().installed.find((p) => p.id === result.value)
+      if (!plugin) throw new Error('The new plugin could not be found in the plugins folder.')
+      allowPlugin(plugin)
+      openPluginPanel(plugin.id)
+      return plugin
+    },
+    [openPluginPanel],
+  )
+  const createPlugin = useCallback(
+    async (name: string, request: string, withClaude: boolean) => {
+      const plugin = turnOnNew(await window.canvas!.plugins.create(name, request))
+      if (withClaude) editPluginWithClaude(plugin)
+    },
+    [turnOnNew, editPluginWithClaude],
+  )
+  const installPlugin = useCallback(async (address: string | null): Promise<boolean> => {
+    const bridge = window.canvas!.plugins
+    const result = await (address === null ? bridge.installFolder() : bridge.install(address))
+    if (!result.ok) throw new Error(result.message)
+    return result.value !== null
+  }, [])
+
   const newTerminal = useCallback(() => showPanel(addTerminal().id), [showPanel])
 
   /** All terminals at once; what runs in them goes on while they are hidden. */
@@ -673,7 +857,7 @@ export default function App() {
       const inst = flowRef.current
       if (!panel || !inst) return
       if (!panel.placed) {
-        const view = document.querySelector('.canvas-wrap')!.getBoundingClientRect()
+        const view = clearView()
         const near = inst.screenToFlowPosition({ x: view.x + view.width / 2, y: view.y + view.height / 2 }, { snapToGrid: false })
         const [root] = computeFolderRegions(visibleNow().map(toItem), new Map())
         const others = canvasPanels().map((p) => p.rect)
@@ -732,7 +916,7 @@ export default function App() {
   const closeGitHub = useCallback(() => setGitHubOpen(false), [])
   const toggleGit = useCallback(() => {
     setGitWindow((g) => ({ ...g, open: !g.open, z: g.open ? g.z : ++front.current }))
-    setDockWidths((widths) => (widths.left === DOCK_WIDTH ? { ...widths, left: GIT_WIDTH } : widths))
+    setDockWidths((widths) => (widths.left === INITIAL_WIDTHS.left ? { ...widths, left: GIT_WIDTH } : widths))
   }, [])
   useEffect(startGit, [])
 
@@ -765,14 +949,15 @@ export default function App() {
       editorPool.focusDedicated(windowOwner(id))
       return
     }
+    if (file) remember((memory, root) => learnUsed(memory, root, pathInside(file)))
     if (file && offRef.current.has(id)) setHidden([{ kind: 'file', file }], false)
     const node = nodesRef.current.find((n) => n.id === id)
     if (!inst || !node) return
     const zoom = Math.max(inst.getZoom(), 0.8)
     // Of a card too tall for the view, the start of the file rather than its middle.
-    const room = document.querySelector('.canvas-wrap')!.clientHeight / zoom
+    const room = clearView().height / zoom
     const centreY = node.position.y + Math.min(node.data.height / 2, room / 2 - FILE_GAP)
-    void inst.setCenter(node.position.x + node.data.width / 2, centreY, { zoom, duration: 300 })
+    centreOn(inst, node.position.x + node.data.width / 2, centreY, zoom, 300)
     setNodes((nds) =>
       nds.map((n) => (!!n.selected === (n.id === id) ? n : { ...n, selected: n.id === id })),
     )
@@ -801,8 +986,8 @@ export default function App() {
   /** How much of a card is inside the view, from 0 to 1. */
   const visibleShare = useCallback((node: FileNodeType) => {
     const inst = flowRef.current
-    const view = document.querySelector('.canvas-wrap')?.getBoundingClientRect()
-    if (!inst || !view) return 0
+    const view = clearView()
+    if (!inst) return 0
     const { x, y } = inst.flowToScreenPosition(node.position)
     const width = nodeWidth(node) * inst.getZoom()
     const height = nodeHeight(node) * inst.getZoom()
@@ -859,6 +1044,14 @@ export default function App() {
   // --- Claude's edits -------------------------------------------------------
   const touched = useClaude((s) => s.touched)
   const followedRef = useRef(0)
+  // What Claude works on is worth seeing, also when it was ignored before.
+  useEffect(() => {
+    const file = touched && filesRef.current.find((f) => f.path === touched.path)
+    if (!file) return
+    const path = pathInside(file)
+    if (offRef.current.has(file.id) && ignoredPaths().includes(path)) setHidden([{ kind: 'file', file }], false)
+    remember((memory, root) => learnUsed(memory, root, path))
+  }, [touched, explorerFiles, setHidden])
   const pauseFollowing = useCallback(() => {
     movedAtRef.current = Date.now()
   }, [])
@@ -929,6 +1122,84 @@ export default function App() {
     [setNodes],
   )
 
+  const hiddenRef = useRef(hidden)
+  hiddenRef.current = hidden
+  useEffect(() => {
+    const asTargets = (ids: string[]) =>
+      filesRef.current.filter((f) => ids.includes(f.id)).map((file): Target => ({ kind: 'file', file }))
+    setPluginBoard({
+      files: () =>
+        filesRef.current.map((f) => ({
+          id: f.id, path: pathInside(f), full: f.path, language: f.language, hidden: hiddenRef.current.has(f.id),
+        })),
+      content: (id) => nodesRef.current.find((n) => n.id === id)?.data.content ?? '',
+      selection: () => {
+        const ids = new Set(nodesRef.current.filter((n) => n.selected).map((n) => n.id))
+        return filesRef.current.filter((f) => ids.has(f.id)).map(pathInside)
+      },
+      select: (ids) => {
+        const wanted = new Set(ids)
+        setNodes((nds) => nds.map((n) => (!!n.selected === (wanted.has(n.id) && !offRef.current.has(n.id)) ? n : { ...n, selected: wanted.has(n.id) && !offRef.current.has(n.id) })))
+      },
+      focus: focusNode,
+      setHidden: (ids, hide) => applyRules(withHidden(rulesRef.current, asTargets(ids), hide)),
+      openPanel: openPluginPanel,
+      closePanel: (id) => void closePanel(pluginPanel(id)),
+    })
+  }, [setNodes, focusNode, applyRules, openPluginPanel, closePanel])
+  useEffect(() => {
+    const paths = new Set(selectedPaths.split('\0'))
+    emit({ event: 'selection', value: filesRef.current.filter((f) => paths.has(f.path)).map(pathInside) })
+  }, [selectedPaths])
+  useEffect(() => emit({ event: 'files' }), [explorerFiles])
+
+  const pluginActions = useMemo(
+    (): PluginActions => ({
+      create: () => setPluginDialog('create'),
+      install: () => setPluginDialog('install'),
+      addExample: (id) =>
+        void window.canvas!.plugins.addExample(id).then(turnOnNew).catch((error: Error) => useApp.getState().notify(error.message)),
+      openPanel: openPluginPanel,
+      editWithClaude: editPluginWithClaude,
+      openOnCanvas: (id) =>
+        void window.canvas!.plugins.open(id).then((result) => {
+          if (!result.ok) useApp.getState().notify(result.message)
+          else if (result.value) showFolder(result.value)
+        }),
+      update: async ({ id, name }) => {
+        const result = await window.canvas!.plugins.update(id)
+        const { notify } = useApp.getState()
+        if (!result.ok) notify(`${name} could not be updated: ${result.message}`)
+        else notify(result.value === null ? `${name} is up to date.` : `${name} is updated${result.value ? ` to ${result.value}` : ''}.`)
+      },
+    }),
+    [turnOnNew, openPluginPanel, editPluginWithClaude, showFolder],
+  )
+
+  const openFar = useCallback(
+    ({ kind, id }: FarTarget) => {
+      if (kind === 'card') focusNode(id)
+      else if (kind === 'folder') focusFolder(id)
+      else showPanel(id)
+    },
+    [focusNode, focusFolder, showPanel],
+  )
+
+  // The part of the canvas between the side panels.
+  const [clearEl, setClearEl] = useState<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!clearEl) return
+    const measure = () => {
+      const canvas = clearEl.parentElement!
+      const left = clearEl.offsetLeft
+      useCovered.setState({ left, right: canvas.clientWidth - left - clearEl.offsetWidth })
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(clearEl)
+    observer.observe(clearEl.parentElement!)
+    return () => observer.disconnect()
+  }, [clearEl])
+
   const nodeActions = useMemo(
     () => ({ setNodeSize, attach, review: showReview }),
     [setNodeSize, attach, showReview],
@@ -942,7 +1213,22 @@ export default function App() {
         store.togglePlugin(action.slice('plugin:'.length))
         return
       }
+      if (action.startsWith('plugin-panel:')) {
+        openPluginPanel(action.slice('plugin-panel:'.length))
+        return
+      }
+      if (action.startsWith('plugin-command:')) {
+        const [frame, ...id] = action.slice('plugin-command:'.length).split(' ')
+        runCommand(frame, id.join(' '), [])
+        return
+      }
       switch (action as AppAction) {
+        case 'create-plugin':
+          if (window.canvas) setPluginDialog('create')
+          break
+        case 'ignored-files':
+          if (store.plugins['auto-ignore']) setIgnoreOpen(true)
+          break
         case 'open-folder':
           void openFolder()
           break
@@ -1042,7 +1328,7 @@ export default function App() {
           break
       }
     },
-    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow, attach, togglePanel, toggleTerminals, newTerminal, toggleGit, openGitHub],
+    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow, attach, togglePanel, toggleTerminals, newTerminal, toggleGit, openGitHub, openPluginPanel],
   )
 
   // --- Right-click menus ----------------------------------------------------
@@ -1105,11 +1391,15 @@ export default function App() {
     if (target.closest('.stats, .canvas-minimap')) return open(panelsMenu(runAction))
     if (target.closest('.notice, .react-flow__panel')) return open(boardMenu(ops))
 
-    const label = target.closest<HTMLElement>('.folder-region__label')?.parentElement?.dataset.folder
+    const pad = target.closest<HTMLElement>('.far-pad')?.dataset
+    const farPanel = pad?.kind === 'panel' ? getPanel(pad.id!) : undefined
+    if (farPanel) return open(panelMenu(farPanel, { ...ops, toCanvas, toScreen, close: (id) => void closePanel(id) }))
+    const label =
+      pad?.kind === 'folder' ? pad.id : target.closest<HTMLElement>('.folder-region__label')?.parentElement?.dataset.folder
     if (label) return open(folderMenu(label, ops))
     // By position: on a large board most cards have no element of their own.
     const { x, y } = inst.screenToFlowPosition({ x: e.clientX, y: e.clientY }, { snapToGrid: false })
-    const card = nodeAt(visible, x, y)
+    const card = pad?.kind === 'card' ? visible.find((n) => n.id === pad.id) : nodeAt(visible, x, y)
     if (card) {
       if (editor) editorPool.focusAt(editor)
       if (!card.selected) {
@@ -1274,6 +1564,10 @@ export default function App() {
         }
       case 'preview':
         return { content: <PreviewWindow claudeOn={!!plugins['claude-code']} /> }
+      case 'plugin': {
+        const plugin = installedPlugins.find((p) => p.id === panel.plugin)!
+        return { content: <PluginFrame key={plugin.revision} plugin={plugin} page="panel" /> }
+      }
     }
   }
   for (const panel of shownPanels) {
@@ -1286,35 +1580,20 @@ export default function App() {
     })
   }
 
+  const panelSides = {
+    left: explorerOpen ? sideWidth(dockWidths.explorer) : '0px',
+    right: pluginsOpen ? sideWidth(dockWidths.plugins) : '0px',
+  }
+  const coveredOn = (side: Side) =>
+    windows.some((w) => w.placement.dock === side)
+      ? `calc(${panelSides[side]} + min(${dockWidths[side]}px, (100vw - ${panelSides.left} - ${panelSides.right}) * ${maxDock(windows)}))`
+      : panelSides[side]
+  const covered = { left: coveredOn('left'), right: coveredOn('right') }
+
   return (
     <div className="app" onContextMenu={onContextMenu}>
       <AppMenuBar onAction={runAction} selectedCount={selected.length} hiddenCount={hidden.size} claudeOpen={claudeOpen} terminalOpen={shownPanels.some((p) => p.kind === 'terminal')} previewOpen={shownPanels.some((p) => p.kind === 'preview')} gitOpen={gitWindow.open} />
       <div className="app__body">
-        {explorerOpen && (
-          <Explorer
-            files={explorerFiles}
-            selectedId={selectedId}
-            totalFiles={totalFiles}
-            hidden={hidden}
-            onSetHidden={setHidden}
-            attached={attachedIds}
-            onAttach={attach}
-            onDetach={detach}
-            onFocusFile={focusNode}
-            onFocusFolder={focusFolder}
-            onReview={showReview}
-          />
-        )}
-
-        <main className="app__main">
-          <div
-            className="work-area"
-            ref={workAreaRef}
-            style={{
-              paddingLeft: windows.some((w) => w.placement.dock === 'left') ? dockSize(dockWidths.left) : 0,
-              paddingRight: windows.some((w) => w.placement.dock === 'right') ? dockSize(dockWidths.right) : 0,
-            }}
-          >
           <div className={`canvas-wrap${gpuOn ? ' gpu-canvas' : ''}`} onPointerMove={onCanvasPointerMove} onPointerDownCapture={pauseFollowing} onWheelCapture={pauseFollowing}>
             <NodeActionsContext.Provider value={nodeActions}>
             <ReactFlow
@@ -1328,11 +1607,11 @@ export default function App() {
                 fitBoard(visibleNow(), 0)
               }}
               nodeTypes={nodeTypes}
-              minZoom={0.01}
+              minZoom={MIN_ZOOM}
               // Cards mirror files on disk; a stray Backspace must not drop one
               // together with its unsaved edits.
               deleteKeyCode={null}
-              maxZoom={4}
+              maxZoom={MAX_ZOOM}
               proOptions={{ hideAttribution: false }}
               // On the GPU canvas a node is just a hit target, cheap to mount, and
               // every mounted one costs the browser time per frame. The DOM tiers
@@ -1344,6 +1623,9 @@ export default function App() {
               {regionsOn && (
                 <FolderRegions regions={regions} labelsOnly={gpuOn} onFocus={focusRegion} onMove={moveNodes} />
               )}
+              <CanvasPanels view={panelView} isOn={isOn} onAttach={toScreen} onClose={(id) => void closePanel(id)} />
+              {clearEl && createPortal(
+                <>
               <Controls showInteractive={false} showFitView={false}>
                 <ControlButton
                   className="react-flow__controls-fitview"
@@ -1357,11 +1639,16 @@ export default function App() {
                 </ControlButton>
               </Controls>
               {minimapOn && <MiniMapCanvas />}
-              <CanvasPanels view={panelView} isOn={isOn} onAttach={toScreen} onClose={(id) => void closePanel(id)} />
+                </>,
+                clearEl,
+              )}
+              <FarGrab regions={regionsOn ? regions : NO_REGIONS} onMove={moveNodes} onSelect={selectCard} onOpen={openFar} />
               <LodController />
               <OverlayLayer />
             </ReactFlow>
             </NodeActionsContext.Provider>
+            {/* Not inside the canvas, so that its width changes nothing there. */}
+            <div className={CLEAR_VIEW} ref={setClearEl} style={{ left: covered.left, right: covered.right }}>
             <Stats />
             {hidden.size > 0 && visible.length === 0 && (
               <div className="board-empty">
@@ -1379,7 +1666,29 @@ export default function App() {
                 </button>
               </div>
             )}
+            </div>
           </div>
+        {explorerOpen && (
+          <SideDock side="left" label="the explorer" width={dockWidths.explorer} min={180} initial={INITIAL_WIDTHS.explorer} onWidth={(width) => setDockWidth('explorer', width)}>
+          <Explorer
+            files={explorerFiles}
+            selectedId={selectedId}
+            totalFiles={totalFiles}
+            hidden={hidden}
+            onSetHidden={setHidden}
+            attached={attachedIds}
+            onAttach={attach}
+            onDetach={detach}
+            onFocusFile={focusNode}
+            onFocusFolder={focusFolder}
+            onReview={showReview}
+            onIgnored={openIgnore}
+          />
+          </SideDock>
+        )}
+
+        <main className="app__main">
+          <div className="work-area" ref={workAreaRef}>
           <ScreenLayer
             windows={windows}
             dockWidths={dockWidths}
@@ -1396,9 +1705,32 @@ export default function App() {
           </div>
         </main>
 
-        {pluginsOpen && <PluginsPanel onClose={() => runAction('toggle-plugins')} />}
+        {pluginsOpen && (
+          <SideDock side="right" label="the plugins panel" width={dockWidths.plugins} min={270} initial={INITIAL_WIDTHS.plugins} onWidth={(width) => setDockWidth('plugins', width)}>
+            <PluginsPanel actions={pluginActions} onClose={() => runAction('toggle-plugins')} />
+          </SideDock>
+        )}
       </div>
 
+      <PluginScripts />
+      {pluginDialog === 'create' && <CreateDialog onCreate={createPlugin} onClose={closePluginDialog} />}
+      {pluginDialog === 'install' && <InstallDialog onInstall={installPlugin} onClose={closePluginDialog} />}
+      {ignoreOpen && (
+        <IgnoreDialog
+          files={visible.map((n) => pathInside(toRef(n)))}
+          canAsk={!!window.canvas && folder !== null && !!plugins['claude-code']}
+          onIgnore={(paths) => {
+            ignorePaths(paths)
+            useApp.getState().notify(`${paths.length.toLocaleString('en')} ${paths.length === 1 ? 'file is' : 'files are'} off the canvas. Tidy Up Board, in the Canvas menu, closes the gaps.`)
+          }}
+          onKeep={(paths) => remember((memory, root) => keep(memory, root, paths))}
+          onShow={(paths) => {
+            remember((memory, root) => keep(memory, root, paths))
+            setPathsHidden(paths, false)
+          }}
+          onClose={closeIgnore}
+        />
+      )}
       {menu && <ContextMenu {...menu} onClose={closeMenu} />}
       {gitHubOpen && (
         <GitHubDialog

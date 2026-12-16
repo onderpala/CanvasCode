@@ -11,6 +11,23 @@ const isWeb = (url: string) => /^https?:\/\//i.test(url)
  * this app, cannot open local files, and is not given the camera or the like.
  */
 export function guardPreview(win: BrowserWindow): void {
+  // Plugins run in frames of their own. A frame may only load files of its plugin:
+  // going to any other address would be a way to send something out.
+  win.webContents.on('will-frame-navigate', (details) => {
+    if (details.isMainFrame) return
+    const from = details.frame?.origin ?? ''
+    const inPlugin = from.startsWith('plugin://')
+    const ownFile = inPlugin
+      ? details.url.startsWith(`${from}/`) || details.url.startsWith(`blob:${from}/`)
+      : details.url.startsWith('plugin://')
+    if (!ownFile && details.url !== 'about:blank') details.preventDefault()
+  })
+  const { session: own } = win.webContents
+  const allowed = (permission: string, origin: string) =>
+    !origin.startsWith('plugin:') || permission === 'clipboard-sanitized-write'
+  own.setPermissionRequestHandler((_page, permission, answer, details) => answer(allowed(permission, details.requestingUrl)))
+  own.setPermissionCheckHandler((_page, permission, origin) => allowed(permission, origin))
+
   const pages = session.fromPartition(PARTITION)
   pages.setPermissionRequestHandler((_page, permission, answer) => answer(ALLOWED.has(permission)))
   pages.setPermissionCheckHandler((_page, permission) => ALLOWED.has(permission))

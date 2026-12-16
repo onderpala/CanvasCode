@@ -3,6 +3,7 @@ import { watch, type FSWatcher, type Stats } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { noiseInName } from '../src/ignore/noise'
 
 const run = promisify(execFile)
 
@@ -43,6 +44,8 @@ export interface LoadedFile {
 
 export interface OpenedFolder {
   name: string
+  /** Full path. */
+  root: string
   files: LoadedFile[]
   /** Source files found, including the ones left out. */
   total: number
@@ -98,6 +101,11 @@ async function list(root: string): Promise<Listing> {
   }
   const depth = (file: string) => file.split('/').length
   files.sort((a, b) => depth(a) - depth(b) || a.localeCompare(b, undefined, { numeric: true }))
+  // Not all will fit: generated files and the like make room for the others.
+  if (files.length > MAX_FILES) {
+    const noise = new Set(files.filter((file) => noiseInName(file)))
+    files = [...files.filter((file) => !noise.has(file)), ...noise]
+  }
   return { files, git: usedGit }
 }
 
@@ -187,6 +195,7 @@ export class Workspace {
 
     const opened: OpenedFolder = {
       name: this.name,
+      root: this.root,
       files: [],
       total: listing.files.length,
       tooLarge: 0,

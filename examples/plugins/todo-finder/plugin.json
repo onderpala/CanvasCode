@@ -1,0 +1,12 @@
+{
+  "id": "todo-finder",
+  "name": "To-do Finder",
+  "version": "1.0.0",
+  "description": "Lists TODO and FIXME comments, and marks the files that have them.",
+  "author": "CanvasCode",
+  "api": 1,
+  "main": "main.js",
+  "panel": "panel.html",
+  "panelSize": { "width": 420, "height": 560 },
+  "permissions": ["files:read"]
+}

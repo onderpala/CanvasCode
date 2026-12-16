@@ -5,6 +5,8 @@ import { keepChanges, useChanges } from '../changes/changes'
 import { undoChanges } from '../changes/ChangesPanel'
 import { claudeTerminal, stopClaude, useClaude } from '../claude/session'
 import type { Panel } from '../panels/panels'
+import { runCommand } from '../plugins/host'
+import { commandsFor } from '../plugins/plugins'
 import { usePreview } from '../preview/preview'
 import { openPreviewDevTools } from '../preview/PreviewWindow'
 import { terminalView } from '../terminal/terminals'
@@ -52,7 +54,7 @@ function copyText(text: string): void {
 
 const withoutRoot = (path: string) => path.split('/').slice(1).join('/')
 
-const relativePath = (file: ExplorerFile) =>
+export const relativePath = (file: ExplorerFile) =>
   [withoutRoot(file.folder), file.path.split(/[\\/]/).pop()].filter(Boolean).join('/')
 
 /** Full path of a folder, worked out from a file somewhere inside it. */
@@ -100,6 +102,7 @@ function fileItems(files: ExplorerFile[], ops: BoardOps): ContextMenuGroups {
   const { byPath, since } = useChanges.getState()
   const changed = files.map((f) => f.path).filter((path) => path in byPath)
   return [
+    commandsFor(files.map((f) => f.name)).map((c) => item(c.title, () => runCommand(c.frame, c.id, files.map(relativePath)))),
     changed.length > 0
       ? [item('Review Changes', () => ops.review(changed[0])), ...(since === 'open' ? [item('Keep Changes', () => keepChanges(changed))] : []), item('Undo Changes…', () => void undoChanges(changed))]
       : [],
@@ -166,6 +169,7 @@ export function boardMenu(ops: BoardOps): ContextMenuGroups {
     [
       item('Fit View', () => ops.run('fit-view'), { shortcut: 'F' }),
       item('Tidy Up Board', () => ops.run('tidy')),
+      ...(useApp.getState().plugins['auto-ignore'] ? [item('Ignored Files…', () => ops.run('ignored-files'))] : []),
     ],
     [
       item('Open Folder…', () => ops.run('open-folder'), { shortcut: 'Ctrl+O' }),

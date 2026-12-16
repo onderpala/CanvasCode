@@ -33,8 +33,9 @@ export const HANDLES = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
 const DRAG_THRESHOLD = 4
 /** Dropping a window with the pointer this close to the left or right edge docks it. */
 const DOCK_ZONE = 24
-/** A docked side never takes more of the area than this. */
-export const dockSize = (width: number) => `min(${width}px, 45%)`
+/** The largest part of the area a docked side takes: some canvas always stays in view. */
+export const maxDock = (windows: ScreenWindow[]) =>
+  (['left', 'right'] as const).every((side) => windows.some((w) => w.placement.dock === side)) ? 0.45 : 0.8
 
 /**
  * Windows attached to the screen: they stay where they are while the canvas
@@ -43,12 +44,13 @@ export const dockSize = (width: number) => `min(${width}px, 45%)`
 export function ScreenLayer({ windows, dockWidths, onDockWidth, ...actions }: ScreenLayerProps) {
   const layerRef = useRef<HTMLDivElement | null>(null)
   const [preview, setPreview] = useState<Side | null>(null)
+  const max = maxDock(windows)
   const docked = (side: Side) => windows.filter((w) => w.placement.dock === side)
 
   return (
     <div className="screen-layer" ref={layerRef}>
       {preview && (
-        <div className={`screen-layer__preview is-${preview}`} style={{ width: dockSize(dockWidths[preview]) }} />
+        <div className={`screen-layer__preview is-${preview}`} style={{ width: `min(${dockWidths[preview]}px, ${max * 100}%)` }} />
       )}
       {windows.map((window) => {
         const { dock } = window.placement
@@ -59,6 +61,7 @@ export function ScreenLayer({ windows, dockWidths, onDockWidth, ...actions }: Sc
             window={window}
             layer={layerRef}
             dockWidth={dock ? dockWidths[dock] : 0}
+            maxDock={max}
             index={stack.indexOf(window)}
             total={stack.length}
             onPreview={setPreview}
@@ -75,6 +78,7 @@ interface WindowProps extends Pick<ScreenLayerProps, 'onDockWidth' | 'onPlace' |
   window: ScreenWindow
   layer: React.RefObject<HTMLDivElement | null>
   dockWidth: number
+  maxDock: number
   /** Place among the windows docked on the same side. */
   index: number
   total: number
@@ -97,6 +101,7 @@ function Window({
   window: { id, title, mark, accent, placement, z, content, status, closable, onCanvas },
   layer,
   dockWidth,
+  maxDock,
   index,
   total,
   onPreview,
@@ -134,7 +139,7 @@ function Window({
     if (!g.now && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
     if (g.kind !== 'move') {
       g.now = resize(g.rect, g.kind, dx, dy, g.area)
-      if (dock) onDockWidth(dock, Math.min(g.now.width, g.area.width * 0.45))
+      if (dock) onDockWidth(dock, Math.min(g.now.width, g.area.width * maxDock))
       else setLive(g.now)
       return
     }
@@ -181,7 +186,7 @@ function Window({
     style = {
       [dock]: 0,
       top: `${(index / total) * 100}%`,
-      width: dockSize(dockWidth),
+      width: `min(${dockWidth}px, ${maxDock * 100}%)`,
       height: `${100 / total}%`,
     }
   } else {

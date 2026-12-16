@@ -11,6 +11,8 @@ export type AppAction =
   | 'quit'
   | 'toggle-explorer'
   | 'toggle-plugins'
+  | 'create-plugin'
+  | 'ignored-files'
   | 'toggle-claude'
   | 'toggle-terminal'
   | 'new-terminal'
@@ -30,3 +32,5 @@ export type AppAction =
   | 'self-test'
   | 'shortcuts'
   | `plugin:${string}`
+  | `plugin-panel:${string}`
+  | `plugin-command:${string}`

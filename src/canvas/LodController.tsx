@@ -3,6 +3,7 @@ import { useStore, type ReactFlowState } from '@xyflow/react'
 import { selectGpu, useApp, type Tier } from '../store'
 import { MOUNT_ALL_LIMIT, nodeHeight, nodeWidth, useBoard } from './board'
 import { modelCount } from './models'
+import { useCovered } from './view'
 
 const SETTLE_MS = 130
 /** Cull margin, as a fraction of viewport size, so panning doesn't pop nodes in late. */
@@ -120,7 +121,8 @@ export function LodController() {
       const counts: Record<Tier, number> = { block: 0, preview: 0, live: 0 }
       const candidates: Array<{ id: string; distance: number }> = []
 
-      const centreX = width / 2
+      const { left: coveredLeft, right: coveredRight } = useCovered.getState()
+      const centreX = (coveredLeft + width - coveredRight) / 2
       const centreY = height / 2
 
       // Below the preview threshold everything is a block; nothing to work out.

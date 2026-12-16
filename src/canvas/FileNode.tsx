@@ -11,6 +11,7 @@ import {
 import { Handle, NodeResizer, Position, type NodeProps, type Node } from '@xyflow/react'
 import { useChanges } from '../changes/changes'
 import { useClaude } from '../claude/session'
+import { PluginBadges } from '../plugins/PluginBadges'
 import { useApp, selectGpu, selectTier } from '../store'
 import { editorPool, newOwnerKey } from './editorPool'
 import { getModel } from './models'
@@ -155,6 +156,7 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
             {lineCount} ln · {formatCount(data.content.length)} ch
           </span>
         )}
+        <PluginBadges path={data.path} />
         {change && (
           <button
             type="button"

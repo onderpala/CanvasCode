@@ -69,9 +69,143 @@ body {
 }
 
 .canvas-wrap {
+  position: absolute;
+  inset: 0;
+  /* Side panels and windows lie over it. */
+  isolation: isolate;
+}
+
+.clear-view {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 5;
+  container-type: inline-size;
+  pointer-events: none;
+}
+
+@container (max-width: 320px) {
+  .canvas-minimap {
+    display: none;
+  }
+}
+
+.is-far .react-flow__resize-control {
+  display: none;
+}
+
+.clear-view > * {
+  pointer-events: auto;
+}
+
+.side-dock {
   position: relative;
+  z-index: 2;
+  display: flex;
+  flex: none;
+}
+
+.side-dock > :first-child {
   flex: 1;
-  min-height: 0;
+  min-width: 0;
+}
+
+.side-dock__edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.side-dock.is-left > .side-dock__edge {
+  right: -4px;
+}
+
+.side-dock.is-right > .side-dock__edge {
+  left: -4px;
+}
+
+.side-dock__edge::after,
+.is-docked > .screen-window__handle::after {
+  content: '';
+  position: absolute;
+  inset: 0 3px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+:is(.side-dock__edge, .is-docked > .screen-window__handle):is(:hover, :active, :focus-visible)::after {
+  opacity: 1;
+}
+
+.side-dock__edge:focus-visible {
+  outline: none;
+}
+
+.far-outline,
+.far-pad {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2000;
+  transform-origin: 0 0;
+}
+
+.far-outline {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+.far-pad {
+  width: 0;
+  height: 0;
+  pointer-events: auto;
+}
+
+/* Around the pointer. */
+.far-pad::before {
+  content: '';
+  position: absolute;
+  inset: -30px;
+  cursor: grab;
+}
+
+.far-pad:active::before {
+  cursor: grabbing;
+}
+
+.far-pad__label {
+  position: absolute;
+  top: 18px;
+  left: 12px;
+  display: flex;
+  gap: 7px;
+  max-width: 240px;
+  padding: 3px 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-bright);
+  border-radius: 6px;
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.far-pad__label.is-flipped {
+  right: 8px;
+  left: auto;
+}
+
+.far-pad__label small {
+  color: var(--muted);
+  font-size: inherit;
 }
 
 /* --- File node ----------------------------------------------------------- */
@@ -316,13 +450,17 @@ body {
 /* --- App shell ----------------------------------------------------------- */
 
 .app__body {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
 }
 
 .app__main {
+  position: relative;
+  z-index: 1;
   display: flex;
+  pointer-events: none;
   flex-direction: column;
   flex: 1;
   min-width: 0;
@@ -501,12 +639,10 @@ body {
 }
 
 .explorer {
-  width: 240px;
   border-right: 1px solid var(--border);
 }
 
 .side-panel {
-  width: 330px;
   border-left: 1px solid var(--border);
 }
 
@@ -1396,10 +1532,6 @@ body:has(.context-menu) .menubar {
   min-height: 0;
 }
 
-.work-area > .canvas-wrap {
-  min-width: 0;
-}
-
 .screen-layer {
   position: absolute;
   inset: 0;
@@ -1539,6 +1671,12 @@ body:has(.context-menu) .menubar {
   bottom: 8px;
   width: 6px;
   cursor: ew-resize;
+}
+
+.is-docked > .screen-window__handle {
+  top: 0;
+  bottom: 0;
+  width: 9px;
 }
 
 .screen-window__handle:is(.is-ne, .is-nw, .is-se, .is-sw) {
@@ -2457,4 +2595,239 @@ form.git__branch {
   .menubar__sub {
     display: none;
   }
+}
+
+/* --- Plugins, ignored files ------------------------------------------------ */
+
+.plugins-panel__actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  padding: 0 12px 10px;
+}
+
+.plugins-panel__actions .button {
+  white-space: nowrap;
+}
+
+.plugins-panel__list h3 {
+  margin: 8px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.plugins-panel__list h3:first-child {
+  margin-top: 0;
+}
+
+.plugins-panel__none {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.plugin-card__desc:last-child {
+  margin-bottom: 0;
+}
+
+.plugin-card :is(ul, p) {
+  overflow-wrap: anywhere;
+}
+
+.plugin-card ul {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.plugin-card__needs {
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.plugin-card__asks {
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.plugin-card__asks p {
+  margin: 0;
+}
+
+.plugin-card__problem {
+  margin: 0 0 8px;
+  color: var(--bad);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.plugin-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.plugin-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--surface);
+}
+
+.plugin-badge {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--border-bright);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 14px;
+}
+
+.plugin-dialog form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.plugin-dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.plugin-dialog :is(input, textarea) {
+  padding: 8px 10px;
+  border: 1px solid var(--border-bright);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+.plugin-dialog :is(input, textarea):focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.plugin-dialog__note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.plugin-dialog__actions,
+.ignore__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ignore-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ignore-bar span {
+  flex: 1;
+}
+
+.ignore {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.ignore > p {
+  margin: 0;
+}
+
+.ignore .modal__head {
+  margin-bottom: 0;
+}
+
+.ignore :is(.ignore__intro, .ignore__none, .ignore__note) {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ignore__list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+
+.ignore__group {
+  border-bottom: 1px solid var(--border);
+}
+
+.ignore__group.is-decided {
+  max-height: 30vh;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+.ignore__group summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 2px;
+  cursor: pointer;
+}
+
+.ignore__group summary > span:not(.ignore__count) {
+  flex: 1;
+}
+
+.ignore__count {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ignore__file {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  padding: 3px 2px 3px 24px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.ignore__file > span {
+  flex: 1;
+}
+
+.ignore__settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.ignore__settings label {
+  display: flex;
+  align-items: center;
+  flex: 1 1 100%;
+  gap: 8px;
 }

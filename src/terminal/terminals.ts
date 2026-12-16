@@ -7,7 +7,7 @@ export type TerminalEvent = { id: number; type: 'data'; data: string } | { id: n
 /** Why a terminal is not running, by its number. */
 export const useTerminals = create<{ problems: Readonly<Record<number, string>> }>(() => ({ problems: {} }))
 
-const views = new Map<number, { view: TerminalView; startedAt: number }>()
+const views = new Map<number, { view: TerminalView; startedAt: number; /** Runs Claude Code in the folder of this plugin. */ plugin?: string }>()
 let sequence = 0
 let onEnded: (id: number) => void = () => {}
 let listening = false
@@ -47,7 +47,7 @@ export function onTerminalEnded(listener: (id: number) => void): void {
   onEnded = listener
 }
 
-export function createTerminal(): number {
+export function createTerminal(plugin?: string): number {
   const { terminal } = window.canvas!
   if (!listening) {
     listening = true
@@ -57,8 +57,10 @@ export function createTerminal(): number {
   const view = new TerminalView({
     write: (data) => terminal.write(id, data),
     resize: (cols, rows) => terminal.resize(id, cols, rows),
+    // What Claude Code expects, as in its own window.
+    ...(plugin ? { shiftEnter: '\x1b\r', emptyPaste: '\x16' } : {}),
   })
-  views.set(id, { view, startedAt: 0 })
+  views.set(id, { view, startedAt: 0, plugin })
   return id
 }
 
@@ -70,8 +72,8 @@ export async function startTerminal(id: number): Promise<void> {
   if (!entry || entry.startedAt > 0) return
   entry.startedAt = Date.now()
   const { cols, rows } = entry.view
-  const problem = await window.canvas!.terminal.start({ id, cols, rows })
-  if (problem) setProblem(id, `The shell did not start: ${problem}`)
+  const problem = await window.canvas!.terminal.start({ id, cols, rows, plugin: entry.plugin })
+  if (problem) setProblem(id, entry.plugin ? problem : `The shell did not start: ${problem}`)
   else if (entry.view.cols !== cols || entry.view.rows !== rows) {
     window.canvas!.terminal.resize(id, entry.view.cols, entry.view.rows)
   }

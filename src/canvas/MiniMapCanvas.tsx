@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useReactFlow, useStoreApi } from '@xyflow/react'
 import { useApp } from '../store'
 import { nodeHeight, nodeWidth, useBoard } from './board'
+import { centreOn, useCovered } from './view'
 import { languageColor } from './languages'
 import { canvasPanels, usePanels } from '../panels/panels'
 
@@ -131,9 +132,10 @@ export function MiniMapCanvas() {
       const s = storeApi.getState()
       ctx.drawImage(tiles, 0, 0)
       const [tx, ty, zoom] = s.transform
-      const viewX = toX(-tx / zoom)
+      const { left, right } = useCovered.getState()
+      const viewX = toX((left - tx) / zoom)
       const viewY = toY(-ty / zoom)
-      const viewW = (s.width / zoom) * scale
+      const viewW = ((s.width - left - right) / zoom) * scale
       const viewH = (s.height / zoom) * scale
       ctx.strokeStyle = light ? '#2f5bd1' : '#6b9bff'
       ctx.lineWidth = 1.25
@@ -170,8 +172,10 @@ export function MiniMapCanvas() {
     const unsubPanels = usePanels.subscribe((s, prev) => {
       if (s.panels !== prev.panels) redrawTiles()
     })
+    const unsubCovered = useCovered.subscribe(scheduleDraw)
     scheduleDraw()
     return () => {
+      unsubCovered()
       unsubPanels()
       unsubFlow()
       unsubBoard()
@@ -190,7 +194,7 @@ export function MiniMapCanvas() {
     const worldX = mapping.ox + (px - mapping.offX) / mapping.scale
     const worldY = mapping.oy + (py - mapping.offY) / mapping.scale
     const zoom = storeApi.getState().transform[2]
-    void rf.setCenter(worldX, worldY, { zoom, duration: 120 })
+    centreOn(rf, worldX, worldY, zoom, 120)
   }
 
   return (

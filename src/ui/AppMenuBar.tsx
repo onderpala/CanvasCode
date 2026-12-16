@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { isRunning, usePlugins } from '../plugins/plugins'
 import { useApp } from '../store'
 import { ClaudeStatus } from '../claude/ClaudeWindow'
 import { useGit } from '../git/git'
@@ -6,6 +7,8 @@ import type { AppAction } from './actions'
 import { WindowControls } from './WindowControls'
 
 interface MenuItem {
+  /** Where labels may repeat. */
+  key?: string
   label?: string
   shortcut?: string
   action?: AppAction
@@ -55,6 +58,10 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
   const claudeOn = useApp((s) => !!s.plugins['claude-code'])
   const terminalOn = useApp((s) => !!s.plugins.terminal)
   const previewOn = useApp((s) => !!s.plugins['web-preview'])
+  const ignoreOn = useApp((s) => !!s.plugins['auto-ignore'])
+  const commands = usePlugins((s) => s.commands)
+  const allowed = usePlugins((s) => s.allowed)
+  const running = usePlugins((s) => s.installed).filter((p) => isRunning(p, allowed))
   const poolMax = useApp((s) => s.poolMax)
   const liveThreshold = useApp((s) => s.liveThreshold)
   const previewThreshold = useApp((s) => s.previewThreshold)
@@ -164,11 +171,27 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
         { label: 'Attach Selected File', shortcut: 'A', action: 'attach-selected', disabled: selectedCount !== 1 },
         { label: 'Hide Selected Files', shortcut: 'H', action: 'hide-selected', disabled: selectedCount === 0 },
         { label: 'Show All Hidden Files', shortcut: 'Shift+H', action: 'show-hidden', disabled: hiddenCount === 0 },
+        ...(ignoreOn ? [{ label: 'Ignored Files…', action: 'ignored-files' as const }] : []),
         { separator: true },
         { label: 'Tidy Up Board', action: 'tidy' },
         { label: 'Run Click Test', action: 'self-test' },
       ],
     },
+    ...(window.canvas
+      ? [{
+          id: 'plugins',
+          label: 'Plugins',
+          items: [
+            ...running.filter((p) => p.panel).map((p) => ({ key: p.id, label: p.name, action: `plugin-panel:${p.id}` as const })),
+            ...commands.filter((c) => !c.files).map((c) => ({
+              key: `${c.frame} ${c.id}`, label: c.title, action: `plugin-command:${c.frame} ${c.id}` as const,
+            })),
+            ...(running.length > 0 ? [{ separator: true }] : []),
+            { label: 'Create Plugin…', action: 'create-plugin' as const },
+            { label: 'Manage Plugins', shortcut: 'Ctrl+Shift+P', action: 'toggle-plugins' as const },
+          ],
+        }]
+      : []),
     {
       id: 'help',
       label: 'Help',
@@ -229,7 +252,7 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
                       <SliderRow key={item.slider.label} {...item.slider} />
                     ) : (
                       <button
-                        key={item.label}
+                        key={item.key ?? item.label}
                         type="button"
                         role={item.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'}
                         aria-checked={item.checked}

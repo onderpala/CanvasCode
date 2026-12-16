@@ -180,7 +180,20 @@ The window is laid out as an application shell around the canvas:
   Explorer, dimmed, and keep their place and unsaved edits; clicking one brings
   it back. Files added later to a hidden folder are hidden too. *Show Only This*
   hides everything else, `Shift+H` shows everything. Reopening a folder starts
-  with nothing hidden.
+  with nothing hidden but ignored files.
+- **Automatic ignore** — lock files, generated and minified code, vendored
+  libraries, and kinds of files you keep hiding are offered for leaving off the
+  canvas, in a line under the Explorer. You decide, or let clear cases go without
+  asking. It is remembered per folder, on this computer only. An ignored file comes
+  back when you open it or Claude edits it. *Ask Claude to look* sends the names of
+  the files, not what is in them, to your own Claude Code (`src/ignore/`).
+- **Side panels** — panels and docked windows lie over the canvas, so opening,
+  closing or resizing one never moves your files. Drag the inner edge to resize;
+  double-click the edge of the Explorer or Plugins to reset. Widths are kept.
+- **From far away** — zoomed out below 25%, what is nearest to the pointer is
+  outlined and named, and can be dragged from close by. Cards too small to tell
+  apart move with their folder. Click a folder, or double-click a card, to go there.
+  The middle button, or Space and drag, still moves the canvas.
 - **Claude Code** — the *Claude* button or `Ctrl+J` runs your own installed
   [Claude Code](https://code.claude.com/docs) in a window, in the opened folder,
   with your login, settings and permissions. Selected cards are sent along with
@@ -239,7 +252,12 @@ The window is laid out as an application shell around the canvas:
   draws every folder as a nested, tinted area (one hue per branch).
   Click a folder name to zoom to it, drag the name to move everything inside.
   Regions are derived from the file positions, so they follow moves and resizes.
-- **Plugins** (right panel, closed by default) — registry of built-in feature flags
+- **Your own plugins** — *Create plugin* in the Plugins panel makes one while you
+  keep working, with Claude Code writing it if you like. Plugins are installed from a
+  folder or a Git repository, updated, and turned on and off without a restart, and
+  reload by themselves when you save their files. Each runs apart from the app and
+  gets only what you allow. See [Writing plugins](docs/plugins.md).
+- **Built-in plugins** (right panel, closed by default) — registry of feature flags
   (`src/plugins/registry.ts`): GPU Canvas, Folder Regions, Canvas Minimap, Dotted Grid, Language Accents,
   Line Metrics, and the features above. Toggle them in the panel.
 - **Theme & windows** — light / dark theme from the `View` menu,
@@ -285,13 +303,24 @@ src/canvas/FolderRegions  nested folder areas behind the files
 src/canvas/LodController  per-frame tier assignment + zoom settling
 src/canvas/FileNode.tsx   the three tiers, naive/counter modes
 src/canvas/OverlayLayer   overlay mode
+src/canvas/view.ts        the part of the canvas no panel covers
+src/canvas/FarGrab.tsx    taking hold of things when zoomed out
 src/plugins/registry.ts   built-in plugin descriptors / defaults
+electron/plugins.ts       plugins folder: watching, serving, installing
+src/plugins/              frames that plugins run in, and what they can ask for
+examples/plugins/         plugins that come with the app
+src/ignore/               which files to leave off the canvas
 src/ui/AppMenuBar.tsx     in-app menu bar + panel toggles
 src/ui/Explorer.tsx       folder tree panel
 src/ui/PluginsPanel.tsx   plugin cards + switches
 src/ui/ShortcutsModal.tsx keyboard shortcuts dialog
 src/store.ts              app state
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Much can be done as a [plugin](docs/plugins.md),
+without changing the app.
 
 ## Known rough edges
 

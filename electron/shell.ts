@@ -4,6 +4,8 @@ import { spawn, type IPty } from 'node-pty'
 import { withoutParentSession } from './claude'
 
 export interface ShellOptions {
+  /** A program to run instead of the user's shell, under this name. */
+  program?: { file: string; args: string[] | string; name: string }
   cwd: string
   cols: number
   rows: number
@@ -31,7 +33,8 @@ export class ShellSession {
   private paused = false
 
   constructor(private readonly options: ShellOptions) {
-    this.terminal = spawn(this.shell, process.platform === 'darwin' ? ['-l'] : [], {
+    const { program } = options
+    this.terminal = spawn(program?.file ?? this.shell, program?.args ?? (process.platform === 'darwin' ? ['-l'] : []), {
       name: 'xterm-256color',
       cwd: options.cwd,
       cols: options.cols,
@@ -75,6 +78,7 @@ export class ShellSession {
 
   /** The command running in it, or null at the prompt. Windows cannot tell. */
   get running(): string | null {
+    if (!this.closed && this.options.program) return this.options.program.name
     if (this.closed || process.platform === 'win32') return null
     const name = path.basename(this.terminal.process).replace(/^-/, '')
     return !name || name === path.basename(this.shell) ? null : name

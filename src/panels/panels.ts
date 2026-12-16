@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { Rect } from '../canvas/folders'
+import type { PluginInfo } from '../plugins/manifest'
 import type { Placement } from '../screen/placement'
 import { createTerminal, onTerminalEnded, resetTerminals } from '../terminal/terminals'
 
@@ -10,7 +11,9 @@ export const WIDE_DOCK = 660
 /** Claude Code, a terminal or the web preview: attached to the screen, or a card on the canvas. */
 export interface Panel {
   id: string
-  kind: 'claude' | 'preview' | 'terminal'
+  kind: 'claude' | 'preview' | 'terminal' | 'plugin'
+  /** Id of the plugin it belongs to, for its window. */
+  plugin?: string
   /** For terminals. */
   number?: number
   title: string
@@ -56,12 +59,28 @@ export function raisePanel(id: string): void {
   if (getPanel(id)?.z !== front.current) updatePanel(id, { z: ++front.current })
 }
 
-export function addTerminal(): Panel {
-  const number = createTerminal()
+export const pluginPanel = (id: string) => `plugin:${id}`
+
+/** The window of a plugin, made the first time it is asked for. */
+export function needPluginPanel({ id, name, panelSize }: PluginInfo): string {
+  const key = pluginPanel(id)
+  if (getPanel(key)) return key
+  const panel: Panel = {
+    id: key, kind: 'plugin', plugin: id, title: name, accent: '#a06bd6', open: false, onCanvas: false, z: ++front.current,
+    placement: { x: 24, y: 24, fromRight: true, fromBottom: false, ...panelSize, dock: 'right' },
+    rect: { x: 0, y: 0, ...panelSize },
+  }
+  usePanels.setState((s) => ({ panels: [...s.panels, panel] }))
+  return key
+}
+
+/** A shell; or, for a plugin, Claude Code in its folder. */
+export function addTerminal(plugin?: PluginInfo): Panel {
+  const number = createTerminal(plugin?.id)
   const beside = usePanels.getState().panels.filter((p) => p.kind === 'terminal').length % 6
   const panel: Panel = {
-    id: `terminal-${number}`, kind: 'terminal', number, title: number === 1 ? 'Terminal' : `Terminal ${number}`,
-    accent: '#7d9a2c', open: true, onCanvas: false, z: ++front.current,
+    id: `terminal-${number}`, kind: 'terminal', number, title: plugin ? `Claude on ${plugin.name}` : number === 1 ? 'Terminal' : `Terminal ${number}`,
+    accent: plugin ? '#d97757' : '#7d9a2c', open: true, onCanvas: false, z: ++front.current,
     placement: {
       x: 24 + beside * 28, y: 24 + beside * 28, fromRight: false, fromBottom: true, width: 720, height: 320, dock: null,
     },

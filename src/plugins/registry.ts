@@ -1,9 +1,7 @@
 /**
- * Built-in plugin registry.
- *
- * Each entry is a feature flag the canvas UI reads from the store
- * (`plugins[id]`). Adding a plugin later means adding a descriptor here and
- * checking the flag wherever the feature is rendered — no other plumbing.
+ * Plugins that are part of the app: feature flags the UI reads from the store
+ * (`plugins[id]`). Plugins people install or write themselves live in a folder of
+ * their own instead; see `plugins.ts` and docs/plugins.md.
  */
 
 export type PluginId =
@@ -11,6 +9,7 @@ export type PluginId =
   | 'terminal'
   | 'web-preview'
   | 'fit-cards'
+  | 'auto-ignore'
   | 'change-highlights'
   | 'gpu-canvas'
   | 'folder-regions'
@@ -62,6 +61,15 @@ export const PLUGIN_LIST: PluginDef[] = [
     version: '1.0.0',
     category: 'Canvas',
     defaultEnabled: false,
+  },
+  {
+    id: 'auto-ignore',
+    name: 'Automatic Ignore',
+    description:
+      'Suggests generated, minified and other files you are unlikely to read to be left off the canvas, and learns from what you hide and open.',
+    version: '1.0.0',
+    category: 'Canvas',
+    defaultEnabled: true,
   },
   {
     id: 'change-highlights',
@@ -121,6 +129,26 @@ export const PLUGIN_LIST: PluginDef[] = [
   },
 ]
 
-export const DEFAULT_PLUGINS: Record<string, boolean> = Object.fromEntries(
-  PLUGIN_LIST.map((p) => [p.id, p.defaultEnabled]),
-)
+const STORAGE = 'canvascode:plugins'
+
+/** As the user left them; only what differs from the default is kept. */
+export function storedPlugins(): Record<string, boolean> {
+  let stored: Record<string, unknown> = {}
+  try {
+    stored = (JSON.parse(localStorage.getItem(STORAGE) ?? '{}') ?? {}) as Record<string, unknown>
+  } catch {
+    // Not readable: the defaults, then.
+  }
+  return Object.fromEntries(
+    PLUGIN_LIST.map(({ id, defaultEnabled }) => [id, typeof stored[id] === 'boolean' ? (stored[id] as boolean) : defaultEnabled]),
+  )
+}
+
+export function storePlugins(plugins: Record<string, boolean>): void {
+  const changed = PLUGIN_LIST.filter((p) => plugins[p.id] !== p.defaultEnabled).map((p) => [p.id, plugins[p.id]])
+  try {
+    localStorage.setItem(STORAGE, JSON.stringify(Object.fromEntries(changed)))
+  } catch {
+    // Lasts until the app closes, then.
+  }
+}

@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { HitTestReport } from './canvas/hitTest'
-import { DEFAULT_PLUGINS } from './plugins/registry'
+import { storedPlugins, storePlugins } from './plugins/registry'
 
 /**
  * Zoom compensation strategy. Switched from the View menu.
@@ -116,7 +116,7 @@ export const useApp = create<AppState>((set) => ({
   theme: readStoredTheme(),
   explorerOpen: true,
   pluginsOpen: false,
-  plugins: { ...DEFAULT_PLUGINS },
+  plugins: storedPlugins(),
 
   unsaved: {},
   notice: null,
@@ -158,7 +158,11 @@ export const useApp = create<AppState>((set) => ({
   toggleExplorer: () => set((s) => ({ explorerOpen: !s.explorerOpen })),
   togglePluginsPanel: () => set((s) => ({ pluginsOpen: !s.pluginsOpen })),
   togglePlugin: (id) =>
-    set((s) => ({ plugins: { ...s.plugins, [id]: !s.plugins[id] } })),
+    set((s) => {
+      const plugins = { ...s.plugins, [id]: !s.plugins[id] }
+      storePlugins(plugins)
+      return { plugins }
+    }),
   setUnsaved: (path, unsaved) =>
     set((s) => {
       if (unsaved === path in s.unsaved) return s

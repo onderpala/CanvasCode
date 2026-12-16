@@ -1,0 +1,12 @@
+{
+  "id": "markdown-preview",
+  "name": "Markdown Preview",
+  "version": "1.0.0",
+  "description": "Shows the selected Markdown file as formatted text, up to date while you type.",
+  "author": "CanvasCode",
+  "api": 1,
+  "main": "main.js",
+  "panel": "panel.html",
+  "panelSize": { "width": 620, "height": 720 },
+  "permissions": ["files:read"]
+}

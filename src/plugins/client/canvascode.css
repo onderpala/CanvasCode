@@ -1,0 +1,26 @@
+/* Optional looks for a plugin's window, in the colours of the app. */
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 14px 16px;
+  background: var(--surface);
+  color: var(--text);
+  font: 13px/1.5 system-ui, sans-serif;
+}
+button, input, select, textarea {
+  padding: 5px 10px;
+  border: 1px solid var(--border-bright);
+  border-radius: 6px;
+  background: var(--surface-raised);
+  color: inherit;
+  font: inherit;
+}
+button { cursor: pointer; }
+button:hover { border-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+a { color: var(--accent-text); }
+code, pre { font: 12px/1.5 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; }
+pre, code { border-radius: 5px; background: var(--surface-raised); }
+pre { padding: 10px 12px; overflow: auto; }
+code { padding: 1px 4px; }
+pre code { padding: 0; background: none; }

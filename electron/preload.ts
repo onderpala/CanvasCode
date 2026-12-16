@@ -70,13 +70,28 @@ contextBridge.exposeInMainWorld('canvas', {
   },
   terminal: {
     /** Null when it started, else what went wrong. */
-    start: (options: { id: number; cols: number; rows: number }) => ipcRenderer.invoke('terminal:start', options),
+    start: (options: { id: number; cols: number; rows: number; plugin?: string }) => ipcRenderer.invoke('terminal:start', options),
     write: (id: number, data: string): void => ipcRenderer.send('terminal:write', id, data),
     drawn: (id: number, length: number): void => ipcRenderer.send('terminal:drawn', id, length),
     resize: (id: number, cols: number, rows: number): void => ipcRenderer.send('terminal:resize', id, cols, rows),
     stop: (id: number) => ipcRenderer.invoke('terminal:stop', id),
     onEvent: listen('terminal:event'),
   },
+  plugins: {
+    list: () => ipcRenderer.invoke('plugins:list'),
+    create: (name: string, request: string) => ipcRenderer.invoke('plugins:create', name, request),
+    addExample: (id: string) => ipcRenderer.invoke('plugins:add-example', id),
+    install: (address: string) => ipcRenderer.invoke('plugins:install', address),
+    installFolder: () => ipcRenderer.invoke('plugins:install-folder'),
+    update: (id: string) => ipcRenderer.invoke('plugins:update', id),
+    remove: (id: string) => ipcRenderer.invoke('plugins:remove', id),
+    reveal: (id: string | null) => ipcRenderer.invoke('plugins:reveal', id),
+    open: (id: string) => ipcRenderer.invoke('plugins:open', id),
+    log: (id: string, line: string): void => ipcRenderer.send('plugins:log', id, line),
+    onChanged: listen('plugins:changed'),
+    onProgress: listen('plugins:progress'),
+  },
+  askIgnore: (names: string[]) => ipcRenderer.invoke('ignore:ask', names),
   openOutside: (url: string): void => ipcRenderer.send('preview:open-outside', url),
   /** Show a file, or open a folder, in the system's file manager. */
   reveal: (target: { path: string } | { folder: string }): Promise<void> =>

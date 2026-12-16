@@ -14,6 +14,7 @@ export interface LoadedFile {
 
 export interface OpenedFolder {
   name: string
+  root: string
   files: LoadedFile[]
   total: number
   tooLarge: number

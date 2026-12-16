@@ -85,6 +85,13 @@ export function applyDiskContent(path: string, content: string): void {
   if (model.getEOL() !== eol && content.includes('\n')) {
     model.pushEOL(eol === '\n' ? monaco.editor.EndOfLineSequence.LF : monaco.editor.EndOfLineSequence.CRLF)
   }
+  editText(model, content)
+  markSaved(path, model.getAlternativeVersionId())
+}
+
+/** Replace the part of a buffer that differs, as one step that can be undone. */
+export function editText(model: monaco.editor.ITextModel, content: string): void {
+  const eol = model.getEOL()
   const next = content.replace(/^\uFEFF/, '').replace(/\r\n|\r|\n/g, eol)
   const current = model.getValue()
   if (current !== next) {
@@ -117,7 +124,6 @@ export function applyDiskContent(path: string, content: string): void {
     )
     model.pushStackElement()
   }
-  markSaved(path, model.getAlternativeVersionId())
 }
 
 /** The buffer for `path` if something has opened it; never creates one. */
