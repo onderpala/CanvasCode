@@ -1985,6 +1985,20 @@ body:has(.context-menu) .menubar {
   flex: 1;
 }
 
+.git__bar {
+  flex-wrap: wrap;
+}
+
+.git__switch {
+  flex: 1 0 100%;
+  order: 1;
+  padding: 8px 10px;
+  border: 1px solid var(--border-bright);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  overflow-wrap: anywhere;
+}
+
 form.git__branch {
   display: flex;
   gap: 6px;

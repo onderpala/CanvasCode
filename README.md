@@ -194,7 +194,7 @@ The window is laid out as an application shell around the canvas:
   changes with ‹ ›, put one part back with the arrow between the two sides, or
   keep or undo the whole file. New files that are undone go to the trash. The
   list starts over when the folder is opened again.
-- **Git** — the *Git* button or `Ctrl+Shift+G`: switch or create branches, pick
+- **Git** — the *Git* button or `Ctrl+Shift+G`: switch (after asking) or create branches, pick
   files to commit, pull and push. *Suggest* has your Claude Code write the commit
   message. Files that usually hold secrets (`.env`, keys) are not picked by
   themselves. *Commit a file when I choose Keep*, and pushing those commits, are

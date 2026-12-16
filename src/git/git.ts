@@ -1,18 +1,18 @@
 import { create } from 'zustand'
-import type { GitFile, GitStatus } from '../../electron/git'
+import type { GitBranch, GitFile, GitStatus } from '../../electron/git'
 import type { GitHubRepo, GitHubState } from '../../electron/github'
 import { absorbChanges, onKept, settleChanges, setCommitted, useChanges } from '../changes/changes'
 import { useApp } from '../store'
 import type { OpenedFolder } from '../workspace'
 
-export type { GitFile, GitHubRepo, GitHubState, GitStatus }
+export type { GitBranch, GitFile, GitHubRepo, GitHubState, GitStatus }
 
 type Outcome<T> = Promise<{ ok: true; value: T } | { ok: false; message: string }>
 
 export interface GitBridge {
   status: () => Outcome<GitStatus | null>
   committed: (paths: string[]) => Outcome<Record<string, string | null>>
-  branches: () => Outcome<string[]>
+  branches: () => Outcome<GitBranch[]>
   switchTo: (branch: string, create: boolean) => Outcome<string[]>
   fetch: () => Outcome<void>
   pull: () => Outcome<string[]>
@@ -41,7 +41,7 @@ interface GitStore {
   active: boolean
   /** Undefined until known, null when the folder is in no repository. */
   status: GitStatus | null | undefined
-  branches: string[]
+  branches: GitBranch[]
   /** What is being done, to show and to keep a second one from starting. */
   busy: string | null
   error: string | null

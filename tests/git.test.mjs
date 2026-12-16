@@ -7,7 +7,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { build } from 'esbuild'
 
-const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'canvascode-git-')))
+const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'canvascode-git-')))
 after(() => fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5 }))
 const outfile = path.join(temp, 'git.mjs')
 await build({ entryPoints: ['electron/git.ts'], bundle: true, platform: 'node', format: 'esm', outfile })
@@ -85,7 +85,7 @@ test('pushes, pulls and switches branches, and says which files that changed', a
   fs.rmSync(path.join(dir, 'a.ts'))
   await repo.commit([path.join(dir, 'a.ts')], 'Drop', access)
   assert.deepEqual(await repo.switchTo('main', false), [path.join(dir, 'a.ts')])
-  assert.deepEqual((await repo.branches()).sort(), ['idea', 'main'])
+  assert.deepEqual((await repo.branches()).map((b) => `${b.name}: ${b.subject.slice(0, 5)}`).sort(), ['idea: Drop', 'main: Merge'])
   await assert.rejects(async () => repo.switchTo('--orphan', false))
 })
 
@@ -105,6 +105,19 @@ test('reports conflicts, and commits the merge once they are solved', async () =
   write(dir, 'a.ts', '4\n')
   await repo.commit([a], 'Merge', access)
   assert.deepEqual([await files(repo), (await repo.status()).merging], [[], false])
+})
+
+test('spells paths the way the folder was opened', async () => {
+  const { dir } = await fresh('linked')
+  write(dir, 'sub/a.ts', 'a\n')
+  const link = path.join(temp, 'link')
+  fs.symlinkSync(dir, link, 'junction')
+  const paths = async (folder) => (await (await Repository.find(folder)).status()).files.map((f) => f.path)
+  assert.deepEqual(await paths(link), [path.join(link, 'sub', 'a.ts')])
+  assert.deepEqual(await paths(path.join(link, 'sub')), [path.join(link, 'sub', 'a.ts')])
+  const inner = path.join(temp, 'inner')
+  fs.symlinkSync(path.join(dir, 'sub'), inner, 'junction')
+  assert.deepEqual(await paths(inner), [path.join(dir, 'sub', 'a.ts')])
 })
 
 test('accepts only addresses that cannot run programs', () => {

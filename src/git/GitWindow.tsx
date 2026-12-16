@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { KIND_LETTER } from '../changes/ChangesPanel'
 import { setSince, useChanges } from '../changes/changes'
 import { useApp } from '../store'
+import { since } from './ago'
 import { activateGit, git, setGitSetting, useGit, useGitHub, type GitFile, type GitStatus } from './git'
 
 export const GIT_WINDOW = 'git'
@@ -189,8 +190,15 @@ function Branches({ current }: { current: string | null }) {
   const branches = useGit((s) => s.branches)
   const busy = useGit((s) => !!s.busy)
   const [name, setName] = useState<string | null>(null)
+  /** Picked but not switched to yet: one wrong key or click in the list would change every file. */
+  const [picked, setPicked] = useState<string | null>(null)
+  useEffect(() => setPicked(null), [current])
+  const target = branches.find((b) => b.name === picked)
   const options = useMemo(
-    () => (current && !branches.includes(current) ? [current, ...branches] : branches),
+    () => {
+      const names = branches.map((b) => b.name)
+      return current && !names.includes(current) ? [current, ...names] : names
+    },
     [branches, current],
   )
   if (name !== null) {
@@ -203,12 +211,34 @@ function Branches({ current }: { current: string | null }) {
     )
   }
   return (
-    <select className="git__branch" aria-label="Branch" value={current ?? ''} disabled={busy}
-      onChange={(e) => (e.target.value === NEW_BRANCH ? setName('') : void git.switchTo(e.target.value))}>
+    <>
+    <select className="git__branch" aria-label="Branch" value={picked ?? current ?? ''} disabled={busy}
+      onChange={(e) => {
+        const { value } = e.target
+        setPicked(value === NEW_BRANCH || value === current ? null : value)
+        if (value === NEW_BRANCH) setName('')
+      }}>
       {!current && <option value="">No branch</option>}
       {options.map((branch) => <option key={branch} value={branch}>{branch}</option>)}
       <option value={NEW_BRANCH}>New branch…</option>
     </select>
+    {target && (
+      <div className="git__switch" role="alertdialog" aria-label={`Switch to ${target.name}?`}>
+        <p>
+          Switch to <strong>{target.name}</strong>? The files in this folder change to that branch.
+        </p>
+        <p className="git__note">
+          Its last commit was {since(target.date)}: {target.subject}
+        </p>
+        <div className="git__actions">
+          <button type="button" className="button is-primary" disabled={busy} onClick={() => { setPicked(null); void git.switchTo(target.name) }}>
+            Switch
+          </button>
+          <button type="button" className="button" onClick={() => setPicked(null)}>Cancel</button>
+        </div>
+      </div>
+    )}
+    </>
   )
 }
 

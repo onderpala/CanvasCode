@@ -1,16 +1,17 @@
 ## What's new
 
-- **Attach files to the screen.** The pin on a card keeps that file in place while the canvas moves. Drag it anywhere or dock it left or right; the pin in its title bar returns it to the canvas.
-- **Hide files and folders** on the canvas, from the Explorer or the right-click menu.
-- **Right-click menus** on files, folders, the canvas and the editor.
-- **A simpler window.** Zoom settings and statistics are in the View menu, and statistics are off at first.
+- **Claude Code in a window.** Press `Ctrl+J` to run your own Claude Code inside CanvasCode, connected to the canvas: it knows which files you selected, and the canvas shows the file it is working on. Needs [Claude Code](https://code.claude.com/docs) installed.
+- **See what changed.** Files changed by Claude or another program are listed and highlighted. Compare before and after side by side, then keep or undo each file.
+- **Sign in to GitHub** with your own account to open your repositories, private ones too: *File → Open from GitHub…*
+- **Git panel** (`Ctrl+Shift+G`): branches, commit, pull and push. Claude can write the commit message. Needs [git](https://git-scm.com) installed.
+- **Commit kept changes by itself**, and push them: two settings in the Git panel, off until you turn them on.
 
 ## Download for Windows
 
 - **CanvasCode-Setup** installs the app, with a Start menu entry. No administrator rights needed.
 - **CanvasCode-Portable** is a single file that runs without installing. It takes a little longer to start.
 
-You do not need Node.js, npm or anything else. 64-bit Windows 10 or 11.
+You do not need Node.js or npm. Git and Claude Code are only needed for the features that use them. 64-bit Windows 10 or 11.
 
 The files are not signed with a paid certificate, so Windows may show "Windows protected your PC" the first time. Choose **More info**, then **Run anyway**. `SHA256SUMS.txt` lets you check the download.
 

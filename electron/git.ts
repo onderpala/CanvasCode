@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
-import { watch, type FSWatcher } from 'node:fs'
+import { realpath as realpathCallback, watch, type FSWatcher } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { promisify } from 'node:util'
 
 export type GitFileKind = 'new' | 'modified' | 'deleted' | 'conflict'
 
@@ -28,6 +29,13 @@ export interface GitStatus {
   merging: boolean
 }
 
+/** A branch and its last commit. */
+export interface GitBranch {
+  name: string
+  date: string
+  subject: string
+}
+
 /** Who commits, for people who never told git. */
 export interface GitIdentity {
   name: string
@@ -47,6 +55,9 @@ const MAX_OUTPUT = 64 * 1024 * 1024
 const MAX_TEXT = 400_000
 
 export class GitError extends Error {}
+
+/** The system's own version, which on Windows also settles short names and letter case. */
+const realpath = promisify(realpathCallback.native)
 
 interface RunOptions {
   cwd: string
@@ -181,9 +192,12 @@ export class Repository {
   /** The repository `folder` is in, or null when it is in none. */
   static async find(folder: string): Promise<Repository | null> {
     try {
-      const out = await runGit(['rev-parse', '--show-toplevel', '--absolute-git-dir'], { cwd: folder })
-      const [root, gitDir] = out.toString('utf8').trim().split('\n')
-      return new Repository(path.normalize(root), path.normalize(gitDir))
+      const out = await runGit(['rev-parse', '--show-toplevel', '--absolute-git-dir', '--show-cdup'], { cwd: folder })
+      const [top, gitDir, up] = out.toString('utf8').split('\n')
+      // Git follows links and spells out short names, but paths must match the board's.
+      const near = path.resolve(folder, up)
+      const same = await Promise.all([realpath(near), realpath(top)]).then(([a, b]) => a === b, () => false)
+      return new Repository(same ? near : path.normalize(top), path.normalize(gitDir))
     } catch (error) {
       if (error instanceof GitError && error.message.startsWith('Git is not installed')) throw error
       return null
@@ -272,14 +286,26 @@ export class Repository {
   }
 
   /** Local branches first, then the ones only on the server. */
-  async branches(): Promise<string[]> {
-    const list = async (where: string) =>
-      (await this.text(['for-each-ref', '--sort=-committerdate', '--format=%(refname)', where])).split('\n').filter(Boolean)
-    const local = (await list('refs/heads')).map((ref) => ref.slice('refs/heads/'.length))
-    const remote = (await list('refs/remotes'))
-      .map((ref) => ref.split('/').slice(3).join('/'))
-      .filter((name) => name !== 'HEAD' && !local.includes(name))
-    return [...local, ...new Set(remote)]
+  async branches(): Promise<GitBranch[]> {
+    const list = async (where: string) => {
+      const out = await this.text([
+        'for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(committerdate:iso-strict)%00%(subject)', where,
+      ])
+      return out.split('\n').filter(Boolean).map((line) => {
+        const [ref, date, subject] = line.split('\0')
+        return { ref, date, subject }
+      })
+    }
+    const branches = new Map<string, GitBranch>()
+    for (const { ref, date, subject } of await list('refs/heads')) {
+      const name = ref.slice('refs/heads/'.length)
+      branches.set(name, { name, date, subject })
+    }
+    for (const { ref, date, subject } of await list('refs/remotes')) {
+      const name = ref.split('/').slice(3).join('/')
+      if (name !== 'HEAD' && !branches.has(name)) branches.set(name, { name, date, subject })
+    }
+    return [...branches.values()]
   }
 
   /** Do something that may move to another commit; returns the files that differ after it. */
