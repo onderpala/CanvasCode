@@ -2,12 +2,15 @@ import { app, BrowserWindow, ipcMain, dialog, protocol, net, shell, Menu } from 
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { leaveAppImage } from './appimage'
 import { ClaudeSession, describeBoard, findClaude, suggestMessage } from './claude'
 import { clone, cloneName, Repository, type GitStatus } from './git'
 import { GitHub } from './github'
 import { Workspace, type LoadedFile, type OpenedFolder } from './workspace'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+leaveAppImage(process.env)
+
 const DEV_URL = process.env.VITE_DEV_SERVER_URL
 const RENDERER_DIR = path.join(__dirname, '../dist')
 

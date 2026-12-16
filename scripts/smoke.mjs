@@ -27,13 +27,13 @@ async function until(what, check, ms = 60_000) {
 
 try {
   // The terminal's native part is easy to lose in packaging, and only loads on use.
-  const pty = path.join(path.resolve(path.dirname(executable)), 'resources', 'app.asar.unpacked', 'node_modules', 'node-pty')
   const echoed = execFileSync(
     executable,
     [
       '-e',
       `const shell = process.platform === 'win32' ? ['cmd.exe', ['/c', 'echo terminal works']] : ['/bin/sh', ['-c', 'echo terminal works']]
-       const terminal = require(${JSON.stringify(pty)}).spawn(...shell, {})
+       const pty = require('path').join(process.execPath, '../resources/app.asar.unpacked/node_modules/node-pty')
+       const terminal = require(pty).spawn(...shell, {})
        terminal.onData((data) => process.stdout.write(data))
        terminal.onExit(() => setTimeout(() => process.exit(), 300))`,
     ],

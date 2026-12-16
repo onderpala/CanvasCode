@@ -11,9 +11,12 @@ Windows: get the `.exe` from [Releases](https://github.com/onderpala/CanvasCode/
 Node.js or npm. The files are unsigned, so Windows may ask for confirmation the
 first time: **More info → Run anyway**.
 
+Linux: on the same page, the `.deb` for Ubuntu, Debian and their relatives, or the
+`.AppImage` for any distribution (`chmod +x` it, then open it).
+
 To publish a version, raise `version` in `package.json` and push a matching tag
-such as `v0.2.0`. GitHub Actions builds on Windows, starts the app to check it,
-and creates the release. Ordinary pushes do not build anything.
+such as `v0.2.0`. GitHub Actions builds on Windows and Linux, starts each app to
+check it, and creates the release. Ordinary pushes do not build anything.
 
 ## Run it from source
 
@@ -299,7 +302,8 @@ has to be free for `npm run dev`.
 
 On a PC with two displays the frame rate follows the one the window is on.
 
-Developed and tested on Linux (GNOME, Wayland). Windows and macOS are untested.
+Developed on Linux (GNOME, Wayland). Windows builds are started automatically
+before each release; macOS is untested.
 
 ## The earlier Docker version
 

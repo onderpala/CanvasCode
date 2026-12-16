@@ -11,10 +11,11 @@ files:
   - '!node_modules/node-addon-api'
   - '!node_modules/node-pty/{deps,src,scripts,third_party,node-addon-api,typings}'
   - '!node_modules/node-pty/prebuilds/{darwin-*,win32-arm64}'
+  - '!node_modules/node-pty/lib/**/*.{map,test.js}'
   - '!**/*.pdb'
 asarUnpack:
   - node_modules/node-pty
-# node-pty ships with ready-made Windows and macOS builds.
+# node-pty ships with ready-made Windows and macOS builds; npm builds the Linux one.
 npmRebuild: false
 electronLanguages: [en-US, tr]
 publish: null
@@ -34,5 +35,24 @@ nsis:
 portable:
   artifactName: CanvasCode-Portable-${version}.${ext}
 linux:
+  files:
+    - '!node_modules/node-pty/prebuilds'
   icon: resources/icon.png
-  target: dir
+  category: Development
+  executableName: canvascode
+  synopsis: Code editor on an infinite canvas
+  maintainer: onderpala <80168087+onderpala@users.noreply.github.com>
+  target:
+    - target: AppImage
+      arch: x64
+    - target: deb
+      arch: x64
+appImage:
+  artifactName: CanvasCode-${version}-x86_64.${ext}
+deb:
+  artifactName: canvascode_${version}_amd64.${ext}
+  # Not needed to run: the files of a project are listed without git too.
+  recommends: [git]
+toolsets:
+  # Runs without the old FUSE 2 library, which newer systems no longer have.
+  appimage: 1.0.3

@@ -1,4 +1,4 @@
-name: Windows app
+name: Release
 
 # Only for releases: pushing a version tag builds, tests and publishes one.
 # Started by hand, it builds and tests without publishing.
@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  windows:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -38,7 +38,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: smoke
+          name: smoke-windows
           path: smoke.png
       - uses: actions/upload-artifact@v7
         with:
@@ -46,9 +46,42 @@ jobs:
           path: release/CanvasCode-*.exe
           if-no-files-found: error
 
+  linux:
+    # The oldest one there is: what it builds also runs on newer systems.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run package:linux
+      - name: Install the package and start the installed app
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb ./release/canvascode_*.deb
+          xvfb-run -a node scripts/smoke.mjs /opt/CanvasCode/canvascode smoke.png
+      - name: Start the AppImage
+        run: xvfb-run -a node scripts/smoke.mjs "$(ls "$PWD"/release/*.AppImage)"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: smoke-linux
+          path: smoke.png
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: |
+            release/*.AppImage
+            release/*.deb
+          if-no-files-found: error
+
   release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -56,12 +89,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: windows
+          pattern: '{windows,linux}'
+          merge-multiple: true
           path: files
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd files && sha256sum *.exe > SHA256SUMS.txt)
+          (cd files && sha256sum -- * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
           gh release create "$GITHUB_REF_NAME" files/* \
             --verify-tag --title "CanvasCode $GITHUB_REF_NAME" --notes-file .github/release-notes.md
