@@ -27,7 +27,7 @@ async function until(what, check, ms = 60_000) {
 
 try {
   // The terminal's native part is easy to lose in packaging, and only loads on use.
-  const pty = path.join(path.dirname(executable), 'resources', 'app.asar.unpacked', 'node_modules', 'node-pty')
+  const pty = path.join(path.resolve(path.dirname(executable)), 'resources', 'app.asar.unpacked', 'node_modules', 'node-pty')
   const echoed = execFileSync(
     executable,
     [
