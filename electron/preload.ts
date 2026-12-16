@@ -1,6 +1,14 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { WorkspaceChanges } from './workspace'
 
+const listen = (channel: string) => (callback: (value: unknown) => void): (() => void) => {
+  const listener = (_event: IpcRendererEvent, value: unknown) => callback(value)
+  ipcRenderer.on(channel, listener)
+  return () => {
+    ipcRenderer.removeListener(channel, listener)
+  }
+}
+
 contextBridge.exposeInMainWorld('canvas', {
   platform: process.platform,
   systemVersion: process.getSystemVersion(),
@@ -18,6 +26,32 @@ contextBridge.exposeInMainWorld('canvas', {
   },
   restoreFiles: (changes: Array<{ path: string; content: string | null; mtimeMs: number | null }>) =>
     ipcRenderer.invoke('workspace:restore', changes),
+  git: {
+    status: () => ipcRenderer.invoke('git:status'),
+    /** Text of files in the last commit. */
+    committed: (paths: string[]) => ipcRenderer.invoke('git:committed', paths),
+    branches: () => ipcRenderer.invoke('git:branches'),
+    switchTo: (branch: string, create: boolean) => ipcRenderer.invoke('git:switch', branch, create),
+    fetch: () => ipcRenderer.invoke('git:fetch'),
+    pull: () => ipcRenderer.invoke('git:pull'),
+    push: () => ipcRenderer.invoke('git:push'),
+    commit: (files: string[], message: string) => ipcRenderer.invoke('git:commit', files, message),
+    suggest: (files: string[]) => ipcRenderer.invoke('git:suggest', files),
+    init: () => ipcRenderer.invoke('git:init'),
+    publish: (name: string, isPrivate: boolean) => ipcRenderer.invoke('git:publish', name, isPrivate),
+    onChanged: listen('git:changed'),
+  },
+  github: {
+    state: () => ipcRenderer.invoke('github:state'),
+    signIn: (): void => ipcRenderer.send('github:sign-in'),
+    cancel: (): void => ipcRenderer.send('github:cancel'),
+    useGh: (): void => ipcRenderer.send('github:use-gh'),
+    signOut: (): void => ipcRenderer.send('github:sign-out'),
+    repos: () => ipcRenderer.invoke('github:repos'),
+    clone: (url: string) => ipcRenderer.invoke('github:clone', url),
+    onState: listen('github:state'),
+    onProgress: listen('github:progress'),
+  },
   claude: {
     start: (options: { cols: number; rows: number; resume: boolean }) => ipcRenderer.invoke('claude:start', options),
     write: (data: string): void => ipcRenderer.send('claude:write', data),

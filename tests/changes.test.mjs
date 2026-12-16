@@ -10,7 +10,7 @@ const { outputFiles } = await build({
   },
   bundle: true, format: 'esm', write: false,
 })
-const { countChangedLines, diffLines, keepChanges, recordDiskChanges, recordSave, resetChanges, useChanges } =
+const { absorbChanges, countChangedLines, diffLines, setCommitted, setSince, keepChanges, recordDiskChanges, recordSave, resetChanges, useChanges } =
   await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`)
 
 const file = (path, content, mtimeMs = 1) => ({ path, folder: 'p', name: path, language: 'typescript', content, mtimeMs })
@@ -86,4 +86,26 @@ test('applying the differences gives the new version, for any two texts', () => 
   }
   const huge = (tag) => Array.from({ length: 5000 }, (_, i) => `${tag}${i}`).join('\n')
   assert.deepEqual(countChangedLines(diffLines(huge('x'), huge('y'))), { added: 5000, removed: 5000 })
+})
+
+test('what git brought in is no change, seen before or after it is done', () => {
+  resetChanges([file('a', '1\n'), file('b', '1\n'), file('c', '1\n')])
+  change(file('a', '2\n', 2))
+  absorbChanges(['a', 'b'])
+  change(file('b', '2\n', 2), file('c', '2\n', 2))
+  assert.deepEqual(Object.keys(changes()), ['c'])
+})
+
+test('compares with the last commit on its own', () => {
+  resetChanges([file('a', 'mine\n'), file('b', 'b\n')])
+  setSince('commit')
+  setCommitted({ a: 'old\n', elsewhere: 'x\n' })
+  assert.deepEqual(Object.values(changes()).map((c) => [c.path, c.before, c.after]), [['a', 'old\n', 'mine\n']])
+  const same = changes().a
+  setCommitted({ a: 'old\n' })
+  assert.equal(changes().a, same)
+  change(file('b', 'claude\n', 2))
+  assert.deepEqual(Object.keys(changes()), ['a'])
+  setSince('open')
+  assert.deepEqual(Object.keys(changes()), ['b'])
 })

@@ -21,6 +21,7 @@ export function ReviewWindow({ path, onShow, onLocate }: ReviewWindowProps) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<monaco.editor.IStandaloneDiffEditor | null>(null)
   const byPath = useChanges((s) => s.byPath)
+  const canKeep = useChanges((s) => s.since === 'open')
   const unsaved = useApp((s) => path in s.unsaved)
   const change = byPath[path]
   const before = change?.before ?? ''
@@ -103,8 +104,11 @@ export function ReviewWindow({ path, onShow, onLocate }: ReviewWindowProps) {
     editor.setModel({ original, modified })
     return () => {
       editorRef.current?.setModel(null)
-      original.dispose()
-      if (deleted) modified.dispose()
+      // A comparison still being worked out fails loudly if its texts are gone.
+      window.setTimeout(() => {
+        original.dispose()
+        if (deleted) modified.dispose()
+      }, 5000)
     }
   }, [path, before, language, deleted, exists])
 
@@ -144,9 +148,11 @@ export function ReviewWindow({ path, onShow, onLocate }: ReviewWindowProps) {
         <button type="button" className="button" onClick={() => void undoChanges([path])}>
           Undo file
         </button>
-        <button type="button" className="button is-primary" onClick={() => keepChanges([path])}>
-          Keep file
-        </button>
+        {canKeep && (
+          <button type="button" className="button is-primary" onClick={() => keepChanges([path])}>
+            Keep file
+          </button>
+        )}
       </div>
     </div>
   )

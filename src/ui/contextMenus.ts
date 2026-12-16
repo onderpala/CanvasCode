@@ -93,11 +93,11 @@ function fileItems(files: ExplorerFile[], ops: BoardOps): ContextMenuGroups {
   const many = files.length > 1
   const { unsaved } = useApp.getState()
   const modified = files.filter((f) => f.path in unsaved)
-  const { byPath } = useChanges.getState()
+  const { byPath, since } = useChanges.getState()
   const changed = files.map((f) => f.path).filter((path) => path in byPath)
   return [
     changed.length > 0
-      ? [item('Review Changes', () => ops.review(changed[0])), item('Keep Changes', () => keepChanges(changed)), item('Undo Changes…', () => void undoChanges(changed))]
+      ? [item('Review Changes', () => ops.review(changed[0])), ...(since === 'open' ? [item('Keep Changes', () => keepChanges(changed))] : []), item('Undo Changes…', () => void undoChanges(changed))]
       : [],
     modified.length > 0
       ? [item('Save', () => void (async () => {
@@ -165,6 +165,7 @@ export function boardMenu(ops: BoardOps): ContextMenuGroups {
     ],
     [
       item('Open Folder…', () => ops.run('open-folder'), { shortcut: 'Ctrl+O' }),
+      item('Open from GitHub…', () => ops.run('open-github')),
       ...(Object.keys(useApp.getState().unsaved).length > 0
         ? [item('Save All', () => ops.run('save-all'), { shortcut: 'Ctrl+Shift+S' })]
         : []),
@@ -172,7 +173,7 @@ export function boardMenu(ops: BoardOps): ContextMenuGroups {
   ]
 }
 
-const dockItems = (side: Side | null, ops: Pick<BoardOps, 'dock'>, id: string): ContextMenuItem[] => [
+export const dockItems = (side: Side | null, ops: Pick<BoardOps, 'dock'>, id: string): ContextMenuItem[] => [
   ...(side !== 'left' ? [item('Dock Left', () => ops.dock(id, 'left'))] : []),
   ...(side !== 'right' ? [item('Dock Right', () => ops.dock(id, 'right'))] : []),
   ...(side ? [item('Float', () => ops.dock(id, null))] : []),

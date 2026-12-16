@@ -30,10 +30,13 @@ import { PluginsPanel } from './ui/PluginsPanel'
 import { ShortcutsModal } from './ui/ShortcutsModal'
 import type { AppAction } from './ui/actions'
 import { ContextMenu, type ContextMenuState } from './ui/ContextMenu'
-import { claudeMenu, reviewMenu,
+import {
   boardMenu,
+  claudeMenu,
+  dockItems,
   filesMenu,
   folderMenu,
+  reviewMenu,
   panelsMenu,
   textMenu,
   type BoardOps,
@@ -67,6 +70,9 @@ import { startHighlights } from './changes/highlights'
 import { REVIEW_WINDOW, ReviewWindow } from './changes/ReviewWindow'
 import { CLAUDE_WINDOW, ClaudeStatus, ClaudeWindow } from './claude/ClaudeWindow'
 import { claudeTerminal, noteDiskChange, resetClaude, stopClaude, useClaude, type ClaudeEvent, type ClaudeStart } from './claude/session'
+import { refreshGitSoon, resetGit, startGit, type GitBridge, type GitHubBridge } from './git/git'
+import { GitHubDialog } from './git/GitHubDialog'
+import { compareWithCommit, GIT_WINDOW, GitWindow } from './git/GitWindow'
 import { languageColor } from './canvas/languages'
 import { MiniMapCanvas } from './canvas/MiniMapCanvas'
 import { FolderRegions } from './canvas/FolderRegions'
@@ -85,6 +91,8 @@ interface CanvasBridge {
   restoreFiles: (
     changes: Array<{ path: string; content: string | null; mtimeMs: number | null }>,
   ) => Promise<string | null | undefined>
+  git: GitBridge
+  github: GitHubBridge
   claude: {
     start: (options: { cols: number; rows: number; resume: boolean }) => Promise<ClaudeStart>
     write: (data: string) => void
@@ -123,6 +131,11 @@ const NOTHING_ATTACHED: Attached[] = []
 const DOCK_WIDTH = 440
 /** Wide enough for about 80 characters of terminal. */
 const CLAUDE_WIDTH = 660
+const GIT_WIDTH = 380
+const GIT_PLACEMENT: Placement = {
+  x: 24, y: 24, fromRight: false, fromBottom: false, width: GIT_WIDTH, height: 560, dock: 'left',
+}
+const GIT_ACCENT = '#8b9ab4'
 const CLAUDE_PLACEMENT: Placement = {
   x: 24, y: 24, fromRight: true, fromBottom: true, width: CLAUDE_WIDTH, height: 520, dock: 'right',
 }
@@ -227,6 +240,7 @@ export default function App() {
   const [totalFiles, setTotalFiles] = useState(0)
   /** Name of the opened folder; null on the sample board. */
   const [folder, setFolder] = useState<string | null>(null)
+  const [gitWindow, setGitWindow] = useState({ open: false, placement: GIT_PLACEMENT, z: 0 })
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -392,6 +406,8 @@ export default function App() {
       layoutRef.current = { positions: new Map(board.map((n) => [n.id, n.position])), unplaced: new Set() }
       deletedRef.current = new Map()
       setReview((r) => ({ ...r, path: null }))
+      // Git can run programs named in a repository, so it waits to be asked for.
+      setGitWindow((g) => ({ ...g, open: false }))
       setRules(NO_RULES)
       setAttached(NOTHING_ATTACHED)
       setNodes(board)
@@ -399,6 +415,29 @@ export default function App() {
       fitBoard(board)
     },
     [setNodes, setEdges, fitBoard],
+  )
+
+  const showFolder = useCallback(
+    (opened: OpenedFolder) => {
+      const { notify } = useApp.getState()
+      if (opened.files.length === 0) {
+        notify(`No supported source files in ${opened.name}.`)
+        return
+      }
+      // Dispose old buffers before mounting the new board: a folder re-opened
+      // after edits on disk should show disk content, not the cached model.
+      resetModels()
+      clearPreviewSnapshots()
+      trackFolder(opened.files)
+      resetClaude()
+      resetGit()
+      setFolder(opened.name)
+      const board = placeByFolder(opened.files.sort(byPath).map(fileItem))
+      startBoard(board)
+      setTotalFiles(opened.total)
+      notify(describeFolder(opened))
+    },
+    [startBoard],
   )
 
   const openFolder = useCallback(async () => {
@@ -411,25 +450,11 @@ export default function App() {
     try {
       const opened = await window.canvas.openFolder()
       if (!opened) return
-      if (opened.files.length === 0) {
-        notify(`No supported source files in ${opened.name}.`)
-        return
-      }
-      // Dispose old buffers before mounting the new board: a folder re-opened
-      // after edits on disk should show disk content, not the cached model.
-      resetModels()
-      clearPreviewSnapshots()
-      trackFolder(opened.files)
-      resetClaude()
-      setFolder(opened.name)
-      const board = placeByFolder(opened.files.sort(byPath).map(fileItem))
-      startBoard(board)
-      setTotalFiles(opened.total)
-      notify(describeFolder(opened))
+      showFolder(opened)
     } catch (error) {
       notify(`Could not open the folder: ${error instanceof Error ? error.message : error}`)
     }
-  }, [startBoard])
+  }, [showFolder])
 
   const reset = useCallback(async () => {
     if (window.canvas && !(await window.canvas.closeFolder())) return
@@ -437,6 +462,7 @@ export default function App() {
     clearPreviewSnapshots()
     trackFolder([])
     resetClaude()
+    resetGit()
     setFolder(null)
     startBoard(generateNodes())
     setTotalFiles(0)
@@ -458,6 +484,7 @@ export default function App() {
           }, REVEAL_DELAY_MS)
         }
         recordDiskChanges(changes)
+        refreshGitSoon()
         if (changes.changed.length > 0) noteDiskChange(changes.changed[0].path)
         const kept = changes.changed.filter((file) => !acceptFromDisk(file)).map((f) => f.path)
         const lost = changes.removed.filter(isModified)
@@ -551,7 +578,20 @@ export default function App() {
   }, [])
   useEffect(startHighlights, [])
 
+  const [gitHubOpen, setGitHubOpen] = useState(false)
+  const openGitHub = useCallback(() => setGitHubOpen(true), [])
+  const closeGitHub = useCallback(() => setGitHubOpen(false), [])
+  const toggleGit = useCallback(() => {
+    setGitWindow((g) => ({ ...g, open: !g.open, z: g.open ? g.z : ++topRef.current }))
+    setDockWidths((widths) => (widths.left === DOCK_WIDTH ? { ...widths, left: GIT_WIDTH } : widths))
+  }, [])
+  useEffect(startGit, [])
+
   const raise = useCallback((id: string) => {
+    if (id === GIT_WINDOW) {
+      setGitWindow((g) => (g.z === topRef.current ? g : { ...g, z: ++topRef.current }))
+      return
+    }
     if (id === REVIEW_WINDOW) {
       setReview((r) => (r.z === topRef.current ? r : { ...r, z: ++topRef.current }))
       return
@@ -641,6 +681,7 @@ export default function App() {
     (id: string, placement: Placement) => {
       if (id === CLAUDE_WINDOW) setClaude((c) => ({ ...c, placement }))
       else if (id === REVIEW_WINDOW) setReview((r) => ({ ...r, placement }))
+      else if (id === GIT_WINDOW) setGitWindow((g) => ({ ...g, placement }))
       else setAttached((list) => list.map((a) => (a.id === id ? { ...a, placement } : a)))
     },
     [],
@@ -649,6 +690,10 @@ export default function App() {
     (id: string, side: Side | null) => {
       if (id === CLAUDE_WINDOW) {
         setClaude((c) => ({ ...c, placement: { ...c.placement, dock: side } }))
+        return
+      }
+      if (id === GIT_WINDOW) {
+        setGitWindow((g) => ({ ...g, placement: { ...g.placement, dock: side } }))
         return
       }
       if (id === REVIEW_WINDOW) {
@@ -788,6 +833,12 @@ export default function App() {
         case 'toggle-explorer':
           store.toggleExplorer()
           break
+        case 'toggle-git':
+          if (window.canvas) toggleGit()
+          break
+        case 'open-github':
+          if (window.canvas) openGitHub()
+          break
         case 'toggle-claude':
           if (store.plugins['claude-code']) toggleClaude()
           break
@@ -829,7 +880,7 @@ export default function App() {
           break
       }
     },
-    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow, attach, toggleClaude],
+    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow, attach, toggleClaude, toggleGit, openGitHub],
   )
 
   // --- Right-click menus ----------------------------------------------------
@@ -865,6 +916,9 @@ export default function App() {
     }
     if (target.closest(`.screen-window[data-window="${CLAUDE_WINDOW}"]`)) {
       return open(claudeMenu(claude.placement.dock, ops, CLAUDE_WINDOW))
+    }
+    if (target.closest(`.screen-window[data-window="${GIT_WINDOW}"]`) && !target.closest('textarea, input')) {
+      return open([dockItems(gitWindow.placement.dock, ops, GIT_WINDOW)])
     }
     if (target.closest(`.screen-window[data-window="${REVIEW_WINDOW}"]`)) {
       return open(reviewMenu(review.placement?.dock ?? null, ops, REVIEW_WINDOW))
@@ -1003,6 +1057,24 @@ export default function App() {
       content: <FileWindow id={id} data={data} />,
     }]
   })
+  if (gitWindow.open) {
+    windows.push({
+      id: GIT_WINDOW,
+      title: 'Git',
+      accent: GIT_ACCENT,
+      placement: gitWindow.placement,
+      z: gitWindow.z,
+      closable: true,
+      content: (
+        <GitWindow
+          folder={folder}
+          onOpenFolder={() => void openFolder()}
+          onGitHub={openGitHub}
+          onReview={(path) => compareWithCommit(path, showReview)}
+        />
+      ),
+    })
+  }
   if (review.path !== null && review.placement) {
     windows.push({
       id: REVIEW_WINDOW,
@@ -1035,7 +1107,7 @@ export default function App() {
 
   return (
     <div className="app" onContextMenu={onContextMenu}>
-      <AppMenuBar onAction={runAction} selectedCount={selected.length} hiddenCount={hidden.size} claudeOpen={claudeOpen} />
+      <AppMenuBar onAction={runAction} selectedCount={selected.length} hiddenCount={hidden.size} claudeOpen={claudeOpen} gitOpen={gitWindow.open} />
       <div className="app__body">
         {explorerOpen && (
           <Explorer
@@ -1135,6 +1207,7 @@ export default function App() {
             onDetach={(id) => {
               if (id === CLAUDE_WINDOW) toggleClaude()
               else if (id === REVIEW_WINDOW) showReview(null)
+              else if (id === GIT_WINDOW) toggleGit()
               else detach(id)
             }}
           />
@@ -1145,6 +1218,17 @@ export default function App() {
       </div>
 
       {menu && <ContextMenu {...menu} onClose={closeMenu} />}
+      {gitHubOpen && (
+        <GitHubDialog
+          onClose={closeGitHub}
+          onOpened={(opened) => {
+            closeGitHub()
+            showFolder(opened)
+            // The new board starts with the window closed.
+            if (opened.files.length > 0) toggleGit()
+          }}
+        />
+      )}
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
     </div>
   )

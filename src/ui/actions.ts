@@ -12,6 +12,8 @@ export type AppAction =
   | 'toggle-explorer'
   | 'toggle-plugins'
   | 'toggle-claude'
+  | 'toggle-git'
+  | 'open-github'
   | 'toggle-stats'
   | 'toggle-theme'
   | 'zoom-in'

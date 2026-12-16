@@ -194,6 +194,19 @@ The window is laid out as an application shell around the canvas:
   changes with ‹ ›, put one part back with the arrow between the two sides, or
   keep or undo the whole file. New files that are undone go to the trash. The
   list starts over when the folder is opened again.
+- **Git** — the *Git* button or `Ctrl+Shift+G`: switch or create branches, pick
+  files to commit, pull and push. *Suggest* has your Claude Code write the commit
+  message. Files that usually hold secrets (`.env`, keys) are not picked by
+  themselves. *Commit a file when I choose Keep*, and pushing those commits, are
+  off until you turn them on. Before you open this panel, git only
+  lists the files of a folder, because a repository can make git run programs.
+- **GitHub** — *File → Open from GitHub…* signs you in with a code you type on
+  github.com, lists your repositories, private ones too, and downloads the one
+  you pick. Anyone can sign in with their own account. The sign-in is kept
+  encrypted by the system and handed to git for `github.com` only; without a
+  system keyring it lasts until the app closes. Nothing is given to Claude.
+- **Since the last commit** — the list of changed files can compare with the last
+  commit instead of with how files were when you opened the folder.
 - **Attaching files to the screen** — the pin on a card, *Attach to Screen* in
   the right-click menu, or `A`. The file moves into a window that stays put
   while the canvas moves. Drag its title bar anywhere; drop it at the left or
@@ -227,6 +240,9 @@ src/canvas/board.ts       all nodes on the board, and which ones are mounted
 src/canvas/visibility.ts  which files are hidden, as rules on folders and files
 electron/claude.ts        Claude Code process, and the server its hooks report to
 src/claude/               terminal and window for Claude Code
+electron/git.ts           git commands
+electron/github.ts        GitHub sign-in and repositories
+src/git/                  Git panel and GitHub window
 src/changes/              record of changed files, to keep or undo
 src/screen/               windows attached to the screen: frame, placement, file editor
 src/ui/contextMenus.ts    what each right-click menu offers

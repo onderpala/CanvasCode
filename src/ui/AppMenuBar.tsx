@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApp } from '../store'
 import { ClaudeStatus } from '../claude/ClaudeWindow'
+import { useGit } from '../git/git'
 import type { AppAction } from './actions'
 import { WindowControls } from './WindowControls'
 
@@ -37,9 +38,10 @@ interface AppMenuBarProps {
   selectedCount: number
   hiddenCount: number
   claudeOpen: boolean
+  gitOpen: boolean
 }
 
-export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen }: AppMenuBarProps) {
+export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, gitOpen }: AppMenuBarProps) {
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
 
@@ -47,6 +49,7 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen }:
   const showStats = useApp((s) => s.showStats)
   const explorerOpen = useApp((s) => s.explorerOpen)
   const pluginsOpen = useApp((s) => s.pluginsOpen)
+  const gitStatus = useGit((s) => s.status)
   const claudeOn = useApp((s) => !!s.plugins['claude-code'])
   const poolMax = useApp((s) => s.poolMax)
   const liveThreshold = useApp((s) => s.liveThreshold)
@@ -77,6 +80,7 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen }:
       label: 'File',
       items: [
         { label: 'Open Folder…', shortcut: 'Ctrl+O', action: 'open-folder' },
+        { label: 'Open from GitHub…', action: 'open-github' },
         { label: 'Reset Board', shortcut: 'Ctrl+Shift+R', action: 'reset' },
         { separator: true },
         { label: 'Save', shortcut: 'Ctrl+S', action: 'save', disabled: unsavedCount === 0 },
@@ -90,6 +94,7 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen }:
       label: 'View',
       items: [
         { label: 'Explorer', shortcut: 'Ctrl+B', action: 'toggle-explorer', checked: explorerOpen },
+        { label: 'Git', shortcut: 'Ctrl+Shift+G', action: 'toggle-git', checked: gitOpen },
         ...(claudeOn
           ? [{ label: 'Claude Code', shortcut: 'Ctrl+J', action: 'toggle-claude' as const, checked: claudeOpen }]
           : []),
@@ -254,6 +259,21 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen }:
           title="Toggle Explorer (Ctrl+B)"
         >
           Explorer
+        </button>
+        <button
+          type="button"
+          className={`menubar__toggle${gitOpen ? ' is-active' : ''}`}
+          onClick={() => onAction('toggle-git')}
+          title="Show or hide Git (Ctrl+Shift+G)"
+        >
+          Git
+          {gitStatus && (
+            <span className="menubar__branch">
+              {gitStatus.branch ?? 'no branch'}
+              {gitStatus.ahead > 0 && ` ↑${gitStatus.ahead}`}
+              {gitStatus.behind > 0 && ` ↓${gitStatus.behind}`}
+            </span>
+          )}
         </button>
         {claudeOn && (
           <button

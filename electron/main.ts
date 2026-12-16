@@ -2,7 +2,9 @@ import { app, BrowserWindow, ipcMain, dialog, protocol, net, shell, Menu } from 
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { ClaudeSession, describeBoard, findClaude } from './claude'
+import { ClaudeSession, describeBoard, findClaude, suggestMessage } from './claude'
+import { clone, cloneName, Repository, type GitStatus } from './git'
+import { GitHub } from './github'
 import { Workspace, type LoadedFile, type OpenedFolder } from './workspace'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -73,7 +75,11 @@ ipcMain.handle('workspace:open', async (event): Promise<OpenedFolder | null> => 
   if (!(await confirmDiscard(win))) return null
   const result = await dialog.showOpenDialog(win, { properties: ['openDirectory'] })
   if (result.canceled || result.filePaths.length === 0) return null
-  const { workspace: next, opened } = await Workspace.open(result.filePaths[0], (changes) => {
+  return openWorkspace(win, result.filePaths[0])
+})
+
+async function openWorkspace(win: BrowserWindow, folder: string): Promise<OpenedFolder> {
+  const { workspace: next, opened } = await Workspace.open(folder, (changes) => {
     if (next === workspace && !win.isDestroyed()) win.webContents.send('workspace:changes', changes)
   })
   if (opened.files.length === 0) {
@@ -82,15 +88,17 @@ ipcMain.handle('workspace:open', async (event): Promise<OpenedFolder | null> => 
     return opened
   }
   stopClaude()
+  closeRepository()
   workspace?.close()
   workspace = next
   return opened
-})
+}
 
 /** Leave the opened folder, for the sample board. False when the user cancels. */
 ipcMain.handle('workspace:close', async (event): Promise<boolean> => {
   if (!(await confirmDiscard(senderWindow(event)))) return false
   stopClaude()
+  closeRepository()
   workspace?.close()
   workspace = null
   return true
@@ -175,6 +183,108 @@ ipcMain.handle('workspace:restore', async (event, changes: Restore[]): Promise<s
     }
   }
   return failed.length > 0 ? `Could not undo ${failed.join('; ')}.` : null
+})
+
+// --- Git and GitHub ----------------------------------------------------------
+
+let repository: Repository | null = null
+
+function closeRepository(): void {
+  repository?.close()
+  repository = null
+}
+
+const broadcast = (channel: string, ...args: unknown[]) => {
+  for (const win of BrowserWindow.getAllWindows()) win.webContents.send(channel, ...args)
+}
+const github = new GitHub((state) => broadcast('github:state', state))
+
+/** What the page gets back: errors as text to show, as IPC would wrap them in noise. */
+type Outcome<T> = { ok: true; value: T } | { ok: false; message: string }
+
+/** Only looked up on request: git can run programs named in a repository's config. */
+async function openRepository(): Promise<Repository | null> {
+  if (!workspace) return null
+  if (repository) return repository
+  const target = workspace
+  const found = await Repository.find(target.root)
+  if (workspace !== target || repository) return repository
+  repository = found
+  found?.watch(() => broadcast('git:changed'))
+  return found
+}
+
+async function needRepository(): Promise<Repository> {
+  const found = await openRepository()
+  if (!found) throw new Error('This folder is not a git repository.')
+  return found
+}
+
+function answer<A extends unknown[], T>(channel: string, action: (event: Electron.IpcMainInvokeEvent, ...args: A) => Promise<T>) {
+  ipcMain.handle(channel, async (event, ...args): Promise<Outcome<T>> => {
+    try {
+      return { ok: true, value: await action(event, ...(args as A)) }
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+  })
+}
+
+answer('git:status', async (): Promise<GitStatus | null> => {
+  const status = (await (await openRepository())?.status()) ?? null
+  const target = workspace
+  return status && { ...status, files: status.files.map((f) => ({ ...f, path: target?.match(f.path) ?? f.path })) }
+})
+answer('git:committed', async (_event, paths: string[]) => {
+  const target = workspace
+  return (await needRepository()).committed(paths.filter((file) => target?.canWrite(file)))
+})
+answer('git:branches', async () => (await needRepository()).branches())
+answer('git:switch', async (_event, branch: string, create: boolean) => (await needRepository()).switchTo(branch, create))
+answer('git:fetch', async () => (await needRepository()).fetch(await github.access()))
+answer('git:pull', async () => (await needRepository()).pull(await github.access()))
+answer('git:push', async () => (await needRepository()).push(await github.access()))
+answer('git:commit', async (_event, files: string[], message: string) =>
+  (await needRepository()).commit(files, message, await github.access()),
+)
+answer('git:suggest', async (_event, files: string[]) =>
+  suggestMessage(await (await needRepository()).patch(files, 60_000)),
+)
+answer('git:init', async () => {
+  if (!workspace) throw new Error('Open a folder first.')
+  await Repository.init(workspace.root)
+  closeRepository()
+})
+answer('git:publish', async (_event, name: string, isPrivate: boolean) => {
+  const target = await needRepository()
+  if (!/^[\w.-]{1,100}$/.test(name)) throw new Error('Use letters, digits, dots, dashes and underscores in the name.')
+  if (!(await target.status()).head) throw new Error('Commit something first.')
+  await target.addRemote(await github.createRepo(name, isPrivate))
+  await target.push(await github.access())
+})
+
+answer('github:state', () => github.current())
+answer('github:repos', () => github.repos())
+ipcMain.on('github:sign-in', () => void github.signIn())
+ipcMain.on('github:cancel', () => github.cancel())
+ipcMain.on('github:use-gh', () => void github.useGh())
+ipcMain.on('github:sign-out', () => void github.signOut())
+/** Download a repository and open it. Null when the user cancels. */
+answer('github:clone', async (event, url: string): Promise<OpenedFolder | null> => {
+  const win = senderWindow(event)
+  const name = cloneName(url)
+  if (!name) throw new Error('This is not an address of a repository. It should look like https://github.com/owner/name.')
+  if (!(await confirmDiscard(win))) return null
+  const result = await dialog.showOpenDialog(win, {
+    title: `Choose where to put ${name}`,
+    buttonLabel: 'Download here',
+    properties: ['openDirectory', 'createDirectory'],
+  })
+  if (result.canceled || result.filePaths.length === 0) return null
+  const folder = await clone(url, result.filePaths[0], await github.access(), (line) => {
+    if (!win.isDestroyed()) win.webContents.send('github:progress', line)
+  })
+  return openWorkspace(win, folder)
 })
 
 // --- Claude Code -------------------------------------------------------------
@@ -282,6 +392,7 @@ function buildMenu(win: BrowserWindow): void {
           accelerator: 'CmdOrCtrl+Shift+R',
           click: sendAction(win, 'reset'),
         },
+        { label: 'Open from GitHub…', click: sendAction(win, 'open-github') },
         { type: 'separator' },
         { label: 'Save', accelerator: 'CmdOrCtrl+S', click: sendAction(win, 'save') },
         { label: 'Save All', accelerator: 'CmdOrCtrl+Shift+S', click: sendAction(win, 'save-all') },
@@ -309,6 +420,7 @@ function buildMenu(win: BrowserWindow): void {
           accelerator: 'CmdOrCtrl+B',
           click: sendAction(win, 'toggle-explorer'),
         },
+        { label: 'Git', accelerator: 'CmdOrCtrl+Shift+G', click: sendAction(win, 'toggle-git') },
         { label: 'Claude Code', accelerator: 'CmdOrCtrl+J', click: sendAction(win, 'toggle-claude') },
         {
           label: 'Plugins',
@@ -428,6 +540,7 @@ function createWindow() {
     if (!details.isMainFrame || details.isSameDocument) return
     unsaved = 0
     stopClaude()
+    closeRepository()
     win.webContents.setIgnoreMenuShortcuts(false)
     workspace?.close()
     workspace = null
