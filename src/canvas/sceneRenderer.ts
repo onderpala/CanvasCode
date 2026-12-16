@@ -27,6 +27,8 @@ export interface SceneCard {
   width: number
   height: number
   accent: Rgb
+  /** A coloured frame: changed by another program, or being edited by it. */
+  mark: 'none' | 'changed' | 'editing'
   /** Layers in the two texture arrays, or -1 while that one has no text yet. */
   small: number
   large: number
@@ -51,7 +53,11 @@ export interface SceneColors {
   header: Rgb
   border: Rgb
   dot: Rgb
+  changed: Rgb
+  editing: Rgb
 }
+
+const MARKS = { none: 0, changed: 1, editing: 2 }
 
 const GRID_VS = `#version 300 es
 void main() {
@@ -103,7 +109,8 @@ void main() {
   vLayers = aLayers;
 }`
 
-// aStyle: kind (0 folder area, 1 card), corner radius, fill alpha, border alpha
+// aStyle: kind (0 folder area, 1 card), corner radius, then for an area its fill
+// and border alpha, for a card its mark (see MARKS)
 const RECT_FS = `#version 300 es
 precision highp float;
 precision highp sampler2DArray;
@@ -114,6 +121,8 @@ uniform sampler2DArray uLarge;
 uniform vec3 uSurface;
 uniform vec3 uHeader;
 uniform vec3 uBorder;
+uniform vec3 uChanged;
+uniform vec3 uEditing;
 in vec2 vPos;
 flat in vec2 vSize;
 flat in vec4 vColor;
@@ -147,7 +156,13 @@ void main() {
   c = mix(c, vColor.rgb, clamp((3.5 - distance(vPos, vec2(12.5, 14.0))) / px + 0.5, 0.0, 1.0));
   vec4 text = vLayers.y >= 0.0 ? large : vLayers.x >= 0.0 ? small : vec4(0.0);
   c = text.rgb + c * (1.0 - text.a);
-  c = mix(c, uBorder, clamp((d + w) / px + 0.5, 0.0, 1.0));
+  if (vStyle.z > 0.5) {
+    // At least 1.5 screen pixels, to stand out from afar.
+    float mark = vStyle.z > 1.5 ? max(3.0, 3.0 / uCamera.z) : max(2.0, 1.5 / uCamera.z);
+    c = mix(c, vStyle.z > 1.5 ? uEditing : uChanged, clamp((d + mark) / px + 0.5, 0.0, 1.0));
+  } else {
+    c = mix(c, uBorder, clamp((d + w) / px + 0.5, 0.0, 1.0));
+  }
   color = vec4(c, inside);
 }`
 
@@ -327,7 +342,7 @@ export class SceneRenderer {
       at += FLOATS
     }
     for (const c of cards) {
-      data.set([c.x, c.y, c.width, c.height, ...c.accent, 1, 1, 9, 1, 1, c.small, c.large], at)
+      data.set([c.x, c.y, c.width, c.height, ...c.accent, 1, 1, 9, MARKS[c.mark], 0, c.small, c.large], at)
       at += FLOATS
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
@@ -375,6 +390,8 @@ export class SceneRenderer {
     gl.uniform3f(this.uniform(this.rects, 'uSurface'), ...colors.surface)
     gl.uniform3f(this.uniform(this.rects, 'uHeader'), ...colors.header)
     gl.uniform3f(this.uniform(this.rects, 'uBorder'), ...colors.border)
+    gl.uniform3f(this.uniform(this.rects, 'uChanged'), ...colors.changed)
+    gl.uniform3f(this.uniform(this.rects, 'uEditing'), ...colors.editing)
     gl.uniform1i(this.uniform(this.rects, 'uLarge'), 1)
     gl.activeTexture(gl.TEXTURE1)
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.large)

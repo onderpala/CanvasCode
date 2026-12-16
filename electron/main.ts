@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog, protocol, net, shell, Menu } from 
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { ClaudeSession, describeBoard, findClaude } from './claude'
 import { Workspace, type LoadedFile, type OpenedFolder } from './workspace'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -17,6 +18,14 @@ protocol.registerSchemesAsPrivileged([
 let workspace: Workspace | null = null
 /** Files with unsaved edits, as last reported by the page. */
 let unsaved = 0
+let claude: ClaudeSession | null = null
+/** What Claude hears about the board, as last reported by the page. */
+let board = { selected: [] as string[], unsaved: [] as string[] }
+
+function stopClaude(): void {
+  claude?.stop()
+  claude = null
+}
 
 function senderWindow(event: Electron.IpcMainInvokeEvent): BrowserWindow {
   const win = BrowserWindow.fromWebContents(event.sender)
@@ -26,8 +35,23 @@ function senderWindow(event: Electron.IpcMainInvokeEvent): BrowserWindow {
 
 const files = (n: number) => (n === 1 ? '1 file has' : `${n} files have`)
 
+/** True when Claude is not in the middle of something, or may be stopped. */
+async function confirmStopClaude(win: BrowserWindow): Promise<boolean> {
+  if (!claude?.busy) return true
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'warning',
+    message: 'Claude is still working.',
+    detail: 'It will be stopped if you continue. The conversation can be continued later.',
+    buttons: ['Stop Claude', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+  })
+  return response === 0
+}
+
 /** True when it is fine to drop the current board. */
 async function confirmDiscard(win: BrowserWindow): Promise<boolean> {
+  if (!(await confirmStopClaude(win))) return false
   if (unsaved === 0) return true
   const { response } = await dialog.showMessageBox(win, {
     type: 'warning',
@@ -57,6 +81,7 @@ ipcMain.handle('workspace:open', async (event): Promise<OpenedFolder | null> => 
     next.close()
     return opened
   }
+  stopClaude()
   workspace?.close()
   workspace = next
   return opened
@@ -65,6 +90,7 @@ ipcMain.handle('workspace:open', async (event): Promise<OpenedFolder | null> => 
 /** Leave the opened folder, for the sample board. False when the user cancels. */
 ipcMain.handle('workspace:close', async (event): Promise<boolean> => {
   if (!(await confirmDiscard(senderWindow(event)))) return false
+  stopClaude()
   workspace?.close()
   workspace = null
   return true
@@ -107,6 +133,117 @@ ipcMain.handle(
     }
   },
 )
+
+interface Restore {
+  path: string
+  /** The version to go back to, or null for a file that did not exist. */
+  content: string | null
+  /** The version on disk being replaced, or null when the file was deleted. */
+  mtimeMs: number | null
+}
+
+/** Undo changes made on disk. Returns what went wrong, or null; undefined when cancelled. */
+ipcMain.handle('workspace:restore', async (event, changes: Restore[]): Promise<string | null | undefined> => {
+  const target = workspace
+  if (!target || changes.some((change) => !target.canWrite(change.path))) {
+    return 'This file is not in the opened folder.'
+  }
+  const created = changes.filter((change) => change.content === null).length
+  const { response } = await dialog.showMessageBox(senderWindow(event), {
+    type: 'warning',
+    message:
+      changes.length === 1
+        ? `Undo the changes to ${path.basename(changes[0].path)}?`
+        : `Undo the changes to ${changes.length} files?`,
+    detail:
+      'Everything since the first change goes back to how it was.' +
+      (created > 0 ? ` ${created === 1 ? 'A new file moves' : `${created} new files move`} to the trash.` : ''),
+    buttons: ['Undo changes', 'Cancel'],
+    defaultId: 0,
+    cancelId: 1,
+  })
+  if (response === 1) return undefined
+  const failed: string[] = []
+  for (const change of changes) {
+    try {
+      const now = (await fs.lstat(change.path).catch(() => null))?.mtimeMs ?? null
+      if (now !== change.mtimeMs) throw new Error('it was changed again in the meantime')
+      if (change.content === null) await shell.trashItem(change.path)
+      else await target.restore(change.path, change.content)
+    } catch (error) {
+      failed.push(`${path.basename(change.path)}: ${error instanceof Error ? error.message : error}`)
+    }
+  }
+  return failed.length > 0 ? `Could not undo ${failed.join('; ')}.` : null
+})
+
+// --- Claude Code -------------------------------------------------------------
+
+type ClaudeStart = { status: 'running' } | { status: 'missing' } | { status: 'failed'; message: string }
+
+ipcMain.handle(
+  'claude:start',
+  async (event, { cols, rows, resume }: { cols: number; rows: number; resume: boolean }): Promise<ClaudeStart> => {
+    const target = workspace
+    if (!target) return { status: 'failed', message: 'Open a folder first.' }
+    const command = await findClaude()
+    if (!command) return { status: 'missing' }
+    stopClaude()
+    const page = event.sender
+    const report = (message: object) => {
+      if (claude === session && !page.isDestroyed()) page.send('claude:event', message)
+    }
+    let session: ClaudeSession | null = null
+    try {
+      session = await ClaudeSession.start({
+        command,
+        cwd: target.root,
+        cols,
+        rows,
+        resume,
+        onData: (data) => report({ type: 'data', data }),
+        onActivity: (activity) =>
+          report({
+            type: 'activity',
+            ...activity,
+            editing: activity.editing.map((file) => target.match(file)),
+            touched: activity.touched && target.match(activity.touched),
+          }),
+        onExit: (code) => {
+          report({ type: 'exit', code })
+          if (claude === session) claude = null
+        },
+        context: () => {
+          const known = (files: string[]) =>
+            files.filter((file) => target.canWrite(file)).map((file) => target.relative(file))
+          return describeBoard(known(board.selected), known(board.unsaved))
+        },
+      })
+    } catch (error) {
+      return { status: 'failed', message: error instanceof Error ? error.message : String(error) }
+    }
+    if (workspace !== target) {
+      session.stop()
+      return { status: 'failed', message: 'The folder was closed.' }
+    }
+    claude = session
+    return { status: 'running' }
+  },
+)
+
+ipcMain.on('claude:write', (_event, data: string) => claude?.write(String(data)))
+ipcMain.on('claude:resize', (_event, cols: number, rows: number) => {
+  if (cols > 0 && rows > 0) claude?.resize(Math.floor(cols), Math.floor(rows))
+})
+ipcMain.on('claude:stop', stopClaude)
+ipcMain.on('claude:board', (_event, next: typeof board) => {
+  board = next
+})
+// Ctrl+O, Ctrl+B and others mean something to Claude Code while typing there.
+// On macOS the app's own shortcuts use Cmd, so nothing collides.
+ipcMain.on('claude:focus', (event, focused: boolean) => {
+  if (process.platform !== 'darwin') event.sender.setIgnoreMenuShortcuts(!!focused)
+})
 
 ipcMain.handle('workspace:reveal', async (_event, target: { path?: string; folder?: string }) => {
   if (target.path !== undefined) {
@@ -172,6 +309,7 @@ function buildMenu(win: BrowserWindow): void {
           accelerator: 'CmdOrCtrl+B',
           click: sendAction(win, 'toggle-explorer'),
         },
+        { label: 'Claude Code', accelerator: 'CmdOrCtrl+J', click: sendAction(win, 'toggle-claude') },
         {
           label: 'Plugins',
           accelerator: 'CmdOrCtrl+Shift+P',
@@ -257,6 +395,16 @@ function createWindow() {
   win.webContents.on('did-finish-load', reportMaximized)
 
   win.on('close', (event) => {
+    if (claude?.busy) {
+      event.preventDefault()
+      void confirmStopClaude(win).then((stop) => {
+        if (!stop) return
+        stopClaude()
+        // Comes back here for unsaved files.
+        win.close()
+      })
+      return
+    }
     if (unsaved === 0) return
     event.preventDefault()
     void dialog
@@ -274,10 +422,13 @@ function createWindow() {
         if (response === 1) win.destroy()
       })
   })
+  win.on('closed', stopClaude)
   // A reload starts over with the sample board.
   win.webContents.on('did-start-navigation', (details) => {
     if (!details.isMainFrame || details.isSameDocument) return
     unsaved = 0
+    stopClaude()
+    win.webContents.setIgnoreMenuShortcuts(false)
     workspace?.close()
     workspace = null
   })

@@ -9,6 +9,8 @@ import {
   type CSSProperties,
 } from 'react'
 import { Handle, NodeResizer, Position, type NodeProps, type Node } from '@xyflow/react'
+import { useChanges } from '../changes/changes'
+import { useClaude } from '../claude/session'
 import { useApp, selectGpu, selectTier } from '../store'
 import { editorPool, newOwnerKey } from './editorPool'
 import { getModel } from './models'
@@ -58,6 +60,8 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
   const [owner] = useState(() => newOwnerKey('node', id))
   const accentsOn = useApp((s) => !!s.plugins['language-accents'])
   const unsaved = useApp((s) => data.path in s.unsaved)
+  const changed = useChanges((s) => data.path in s.byPath)
+  const editing = useClaude((s) => s.editing.includes(data.path))
   const lineMetrics = useApp((s) => !!s.plugins['line-metrics'])
 
   // NodeResizer updates node.width/height live during a drag; committed sizes
@@ -125,7 +129,7 @@ function FileNodeImpl({ id, data, selected, width, height }: NodeProps<FileNodeT
 
   return (
     <div
-      className={`file-node tier-${tier}${selected ? ' selected' : ''}`}
+      className={`file-node tier-${tier}${selected ? ' selected' : ''}${editing ? ' is-editing' : changed ? ' is-changed' : ''}`}
       style={rootStyle}
       aria-label={data.name}
     >

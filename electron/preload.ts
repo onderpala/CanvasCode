@@ -3,6 +3,7 @@ import type { WorkspaceChanges } from './workspace'
 
 contextBridge.exposeInMainWorld('canvas', {
   platform: process.platform,
+  systemVersion: process.getSystemVersion(),
   openFolder: () => ipcRenderer.invoke('workspace:open'),
   closeFolder: () => ipcRenderer.invoke('workspace:close'),
   saveFile: (file: { path: string; content: string; mtimeMs: number }) =>
@@ -14,6 +15,24 @@ contextBridge.exposeInMainWorld('canvas', {
     return () => {
       ipcRenderer.removeListener('workspace:changes', listener)
     }
+  },
+  restoreFiles: (changes: Array<{ path: string; content: string | null; mtimeMs: number | null }>) =>
+    ipcRenderer.invoke('workspace:restore', changes),
+  claude: {
+    start: (options: { cols: number; rows: number; resume: boolean }) => ipcRenderer.invoke('claude:start', options),
+    write: (data: string): void => ipcRenderer.send('claude:write', data),
+    resize: (cols: number, rows: number): void => ipcRenderer.send('claude:resize', cols, rows),
+    stop: (): void => ipcRenderer.send('claude:stop'),
+    /** What to tell Claude about the board with the next message. */
+    setBoard: (board: { selected: string[]; unsaved: string[] }): void => ipcRenderer.send('claude:board', board),
+    setFocused: (focused: boolean): void => ipcRenderer.send('claude:focus', focused),
+    onEvent: (callback: (event: unknown) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, event: unknown) => callback(event)
+      ipcRenderer.on('claude:event', listener)
+      return () => {
+        ipcRenderer.removeListener('claude:event', listener)
+      }
+    },
   },
   /** Show a file, or open a folder, in the system's file manager. */
   reveal: (target: { path: string } | { folder: string }): Promise<void> =>

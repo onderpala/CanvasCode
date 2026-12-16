@@ -6,7 +6,11 @@ export default defineConfig({
   plugins: [
     react(),
     electron({
-      main: { entry: 'electron/main.ts' },
+      main: {
+        entry: 'electron/main.ts',
+        // Has native code, so it is loaded from node_modules instead of bundled.
+        vite: { build: { rollupOptions: { external: ['node-pty'] } } },
+      },
       preload: { input: 'electron/preload.ts' },
     }),
   ],

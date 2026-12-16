@@ -11,6 +11,10 @@ export interface ScreenWindow {
   /** Higher is further to the front. */
   z: number
   content: ReactNode
+  /** Shown at the right of the title bar. */
+  status?: ReactNode
+  /** Not from the canvas: the button closes it instead of returning it there. */
+  closable?: boolean
 }
 
 interface ScreenLayerProps {
@@ -88,7 +92,7 @@ interface Gesture {
 }
 
 function Window({
-  window: { id, title, mark, accent, placement, z, content },
+  window: { id, title, mark, accent, placement, z, content, status, closable },
   layer,
   dockWidth,
   index,
@@ -206,14 +210,15 @@ function Window({
           {mark}
           {title}
         </span>
+        {status}
         <button
           type="button"
           className="screen-window__detach"
-          title="Return to the canvas"
-          aria-label={`Return ${title} to the canvas`}
+          title={closable ? 'Hide' : 'Return to the canvas'}
+          aria-label={closable ? `Hide ${title}` : `Return ${title} to the canvas`}
           onClick={() => onDetach(id)}
         >
-          <PinIcon off />
+          {closable ? <CloseIcon /> : <PinIcon off />}
         </button>
       </header>
       <div className="screen-window__body">{content}</div>
@@ -223,6 +228,12 @@ function Window({
     </section>
   )
 }
+
+const CloseIcon = () => (
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" aria-hidden>
+    <path d="m4 4 8 8M12 4l-8 8" />
+  </svg>
+)
 
 /** The pin used wherever something is attached to the screen, or taken off it. */
 export function PinIcon({ off = false }: { off?: boolean }) {

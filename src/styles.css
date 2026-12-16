@@ -1574,3 +1574,260 @@ body:has(.context-menu) .menubar {
   display: block;
   color: var(--accent);
 }
+
+/* --- Claude Code ---------------------------------------------------------- */
+
+.claude {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.claude__host {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 4px 4px 10px;
+}
+
+.claude__terminal {
+  width: 100%;
+  height: 100%;
+}
+
+.claude__terminal .xterm-viewport {
+  background: transparent !important;
+}
+
+.claude__cover {
+  position: absolute;
+  inset: 0 0 33px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  background: var(--surface);
+  color: var(--muted);
+  text-align: center;
+}
+
+.claude__cover p {
+  max-width: 44ch;
+  margin: 0;
+}
+
+.claude__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-height: 33px;
+  padding: 4px 10px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.claude__note {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.claude__follow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.claude__follow input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.claude-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.claude-status::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.claude-status.is-working::before {
+  background: var(--good);
+}
+
+.claude-status.is-waiting {
+  color: var(--warn);
+}
+
+.claude-status.is-waiting::before {
+  background: var(--warn);
+}
+
+/* --- Changed files -------------------------------------------------------- */
+
+.file-node.is-changed {
+  box-shadow: 0 0 0 2px var(--accent-2);
+}
+
+.file-node.is-editing {
+  box-shadow: 0 0 0 3px var(--good);
+}
+
+/* The GPU canvas draws these frames itself, for cards without an element too. */
+.gpu-canvas .file-node.tier-gpu:is(.is-changed, .is-editing):not(.selected) {
+  box-shadow: none;
+}
+
+.change-letter {
+  flex: none;
+  width: 12px;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.change-letter.is-modified {
+  color: var(--accent-2);
+}
+
+.change-letter.is-new {
+  color: var(--good);
+}
+
+.change-letter.is-deleted {
+  color: var(--bad);
+}
+
+.changes {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  max-height: 40%;
+  border-top: 1px solid var(--border);
+}
+
+.changes__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 8px 4px 12px;
+}
+
+.changes__title {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.changes__all,
+.changes__button {
+  flex: none;
+  padding: 3px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.changes__button {
+  padding: 4px;
+  color: var(--muted);
+}
+
+.changes__button svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+:is(.changes__all, .changes__button):hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.changes__list {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 4px 8px;
+}
+
+.changes__row {
+  display: flex;
+  align-items: center;
+  border-radius: 5px;
+  content-visibility: auto;
+  contain-intrinsic-height: auto 24px;
+}
+
+.changes__row:hover {
+  background: var(--surface-raised);
+}
+
+.changes__file {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 3px 4px 3px 8px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.changes__file:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.changes__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.changes__folder {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.changes__added,
+.changes__removed {
+  flex: none;
+  color: var(--good);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.changes__removed {
+  color: var(--bad);
+}

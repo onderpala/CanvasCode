@@ -11,6 +11,7 @@ export type AppAction =
   | 'quit'
   | 'toggle-explorer'
   | 'toggle-plugins'
+  | 'toggle-claude'
   | 'toggle-stats'
   | 'toggle-theme'
   | 'zoom-in'

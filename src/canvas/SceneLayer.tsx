@@ -17,6 +17,8 @@ import {
 } from './sceneRenderer'
 import { nodeHeight, nodeWidth, useBoard } from './board'
 import { NEUTRAL_ACCENT, type FileNodeData, type FileNodeType } from './FileNode'
+import { useChanges } from '../changes/changes'
+import { useClaude } from '../claude/session'
 import { useApp } from '../store'
 
 interface SceneLayerProps {
@@ -63,6 +65,8 @@ function readColors(): SceneColors {
     header: get('--surface-raised'),
     border: get('--border'),
     dot: get('--grid-dot'),
+    changed: get('--accent-2'),
+    editing: get('--good'),
   }
 }
 
@@ -279,6 +283,8 @@ export function SceneLayer({ regions }: SceneLayerProps) {
 
     const buildScene = (nodes: FileNodeType[]) => {
       const accents = !!useApp.getState().plugins['language-accents']
+      const { byPath } = useChanges.getState()
+      const { editing } = useClaude.getState()
       // Selected cards are drawn last, so they end up on top.
       const ordered = [...nodes.filter((n) => !n.selected), ...nodes.filter((n) => n.selected)]
       const cards: SceneCard[] = ordered.map((node, index) => {
@@ -290,6 +296,7 @@ export function SceneLayer({ regions }: SceneLayerProps) {
           width: nodeWidth(node),
           height: nodeHeight(node),
           accent: hexToRgb(accents ? languageColor(node.data.language) : NEUTRAL_ACCENT),
+          mark: editing.includes(node.data.path) ? 'editing' : node.data.path in byPath ? 'changed' : 'none',
           small: slot.smallReady ? slot.small : -1,
           large: slot.largeReady ? slot.large : -1,
         }
@@ -344,6 +351,10 @@ export function SceneLayer({ regions }: SceneLayerProps) {
     const unsubBoard = useBoard.subscribe((s, prev) => {
       if (s.nodes !== prev.nodes) invalidateScene()
     })
+    const unsubChanges = useChanges.subscribe(invalidateScene)
+    const unsubClaude = useClaude.subscribe((s, prev) => {
+      if (s.editing !== prev.editing) invalidateScene()
+    })
     const unsubApp = useApp.subscribe((s, prev) => {
       if (s.theme !== prev.theme) {
         // The attribute carrying the new colours is written by a layout effect.
@@ -389,6 +400,8 @@ export function SceneLayer({ regions }: SceneLayerProps) {
       unsubFlow()
       unsubBoard()
       unsubApp()
+      unsubChanges()
+      unsubClaude()
       unsubModels()
       canvas.removeEventListener('webglcontextlost', onLost)
       canvas.removeEventListener('webglcontextrestored', start)

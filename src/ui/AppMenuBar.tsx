@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApp } from '../store'
+import { ClaudeStatus } from '../claude/ClaudeWindow'
 import type { AppAction } from './actions'
 import { WindowControls } from './WindowControls'
 
@@ -35,9 +36,10 @@ interface AppMenuBarProps {
   onAction: (action: AppAction) => void
   selectedCount: number
   hiddenCount: number
+  claudeOpen: boolean
 }
 
-export function AppMenuBar({ onAction, selectedCount, hiddenCount }: AppMenuBarProps) {
+export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen }: AppMenuBarProps) {
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
 
@@ -45,6 +47,7 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount }: AppMenuBarP
   const showStats = useApp((s) => s.showStats)
   const explorerOpen = useApp((s) => s.explorerOpen)
   const pluginsOpen = useApp((s) => s.pluginsOpen)
+  const claudeOn = useApp((s) => !!s.plugins['claude-code'])
   const poolMax = useApp((s) => s.poolMax)
   const liveThreshold = useApp((s) => s.liveThreshold)
   const previewThreshold = useApp((s) => s.previewThreshold)
@@ -87,6 +90,9 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount }: AppMenuBarP
       label: 'View',
       items: [
         { label: 'Explorer', shortcut: 'Ctrl+B', action: 'toggle-explorer', checked: explorerOpen },
+        ...(claudeOn
+          ? [{ label: 'Claude Code', shortcut: 'Ctrl+J', action: 'toggle-claude' as const, checked: claudeOpen }]
+          : []),
         {
           label: 'Plugins',
           shortcut: 'Ctrl+Shift+P',
@@ -249,6 +255,16 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount }: AppMenuBarP
         >
           Explorer
         </button>
+        {claudeOn && (
+          <button
+            type="button"
+            className={`menubar__toggle${claudeOpen ? ' is-active' : ''}`}
+            onClick={() => onAction('toggle-claude')}
+            title="Show or hide Claude Code (Ctrl+J)"
+          >
+            Claude <ClaudeStatus />
+          </button>
+        )}
         <button
           type="button"
           className={`menubar__toggle${pluginsOpen ? ' is-active' : ''}`}

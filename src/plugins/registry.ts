@@ -7,6 +7,7 @@
  */
 
 export type PluginId =
+  | 'claude-code'
   | 'gpu-canvas'
   | 'folder-regions'
   | 'minimap'
@@ -19,11 +20,20 @@ export interface PluginDef {
   name: string
   description: string
   version: string
-  category: 'Canvas' | 'Theme' | 'Overlay'
+  category: 'Agent' | 'Canvas' | 'Theme' | 'Overlay'
   defaultEnabled: boolean
 }
 
 export const PLUGIN_LIST: PluginDef[] = [
+  {
+    id: 'claude-code',
+    name: 'Claude Code',
+    description:
+      'Runs your own Claude Code in a window, tells it which cards are selected and shows its edits on the canvas.',
+    version: '1.0.0',
+    category: 'Agent',
+    defaultEnabled: true,
+  },
   {
     id: 'gpu-canvas',
     name: 'GPU Canvas',

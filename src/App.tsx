@@ -30,7 +30,7 @@ import { PluginsPanel } from './ui/PluginsPanel'
 import { ShortcutsModal } from './ui/ShortcutsModal'
 import type { AppAction } from './ui/actions'
 import { ContextMenu, type ContextMenuState } from './ui/ContextMenu'
-import {
+import { claudeMenu,
   boardMenu,
   filesMenu,
   folderMenu,
@@ -60,8 +60,11 @@ import { runHitTest } from './canvas/hitTest'
 import { NodeActionsContext } from './canvas/nodeActions'
 import { applyMonacoTheme } from './monaco/theme'
 import { FileWindow, windowOwner } from './screen/FileWindow'
-import { dockSize, ScreenLayer } from './screen/ScreenLayer'
+import { dockSize, ScreenLayer, type ScreenWindow } from './screen/ScreenLayer'
 import { firstPlacement, type Placement, type Side } from './screen/placement'
+import { recordDiskChanges } from './changes/changes'
+import { CLAUDE_WINDOW, ClaudeStatus, ClaudeWindow } from './claude/ClaudeWindow'
+import { claudeTerminal, resetClaude, stopClaude, useClaude, type ClaudeEvent, type ClaudeStart } from './claude/session'
 import { languageColor } from './canvas/languages'
 import { MiniMapCanvas } from './canvas/MiniMapCanvas'
 import { FolderRegions } from './canvas/FolderRegions'
@@ -75,6 +78,20 @@ import { scheduleCanvasWork } from './canvas/workQueue'
 
 interface CanvasBridge {
   platform?: string
+  systemVersion?: string
+  /** What went wrong, null when all is well, undefined when the user cancelled. */
+  restoreFiles: (
+    changes: Array<{ path: string; content: string | null; mtimeMs: number | null }>,
+  ) => Promise<string | null | undefined>
+  claude: {
+    start: (options: { cols: number; rows: number; resume: boolean }) => Promise<ClaudeStart>
+    write: (data: string) => void
+    resize: (cols: number, rows: number) => void
+    stop: () => void
+    setBoard: (board: { selected: string[]; unsaved: string[] }) => void
+    setFocused: (focused: boolean) => void
+    onEvent: (callback: (event: ClaudeEvent) => void) => () => void
+  }
   openFolder: () => Promise<OpenedFolder | null>
   closeFolder: () => Promise<boolean>
   saveFile: (file: { path: string; content: string; mtimeMs: number }) => Promise<SaveResult>
@@ -102,6 +119,14 @@ interface Attached {
 
 const NOTHING_ATTACHED: Attached[] = []
 const DOCK_WIDTH = 440
+/** Wide enough for about 80 characters of terminal. */
+const CLAUDE_WIDTH = 660
+const CLAUDE_PLACEMENT: Placement = {
+  x: 24, y: 24, fromRight: true, fromBottom: true, width: CLAUDE_WIDTH, height: 520, dock: 'right',
+}
+/** Following Claude's edits pauses this long after the user moves the canvas. */
+const FOLLOW_PAUSE_MS = 4000
+const CLAUDE_ACCENT = '#d97757'
 
 /** Files that are in the project but not on the canvas. */
 function offBoard(rules: HideRules, attached: Attached[], files: ExplorerFile[]): ReadonlySet<string> {
@@ -185,6 +210,8 @@ export default function App() {
   const theme = useApp((s) => s.theme)
   const notice = useApp((s) => s.notice)
   const [totalFiles, setTotalFiles] = useState(0)
+  /** Name of the opened folder; null on the sample board. */
+  const [folder, setFolder] = useState<string | null>(null)
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -373,6 +400,8 @@ export default function App() {
       resetModels()
       clearPreviewSnapshots()
       trackFolder(opened.files)
+      resetClaude()
+      setFolder(opened.name)
       const board = placeByFolder(opened.files.sort(byPath).map(fileItem))
       startBoard(board)
       setTotalFiles(opened.total)
@@ -387,6 +416,8 @@ export default function App() {
     resetModels()
     clearPreviewSnapshots()
     trackFolder([])
+    resetClaude()
+    setFolder(null)
     startBoard(generateNodes())
     setTotalFiles(0)
     useApp.getState().notify(null)
@@ -397,6 +428,7 @@ export default function App() {
     () =>
       window.canvas?.onWorkspaceChanges((changes) => {
         const { notify } = useApp.getState()
+        recordDiskChanges(changes)
         const kept = changes.changed.filter((file) => !acceptFromDisk(file)).map((f) => f.path)
         const lost = changes.removed.filter(isModified)
         if (kept.length + lost.length > 0) {
@@ -453,7 +485,27 @@ export default function App() {
     (side: Side, width: number) => setDockWidths((widths) => ({ ...widths, [side]: width })),
     [],
   )
+  const [claude, setClaude] = useState({ open: false, placement: CLAUDE_PLACEMENT, z: 0 })
+  const claudeOpen = claude.open && !!plugins['claude-code']
+  const toggleClaude = useCallback(() => {
+    setClaude((c) => ({ ...c, open: !c.open, z: c.open ? c.z : ++topRef.current }))
+  }, [])
+  useEffect(() => {
+    if (!claudeOpen) return
+    setDockWidths((widths) =>
+      widths.right === DOCK_WIDTH ? { ...widths, right: CLAUDE_WIDTH } : widths,
+    )
+    claudeTerminal().focus()
+  }, [claudeOpen])
+  useEffect(() => {
+    if (!plugins['claude-code'] && useClaude.getState().status !== 'off') stopClaude()
+  }, [plugins])
+
   const raise = useCallback((id: string) => {
+    if (id === CLAUDE_WINDOW) {
+      setClaude((c) => (c.z === topRef.current ? c : { ...c, z: ++topRef.current }))
+      return
+    }
     setAttached((list) => {
       const window = list.find((a) => a.id === id)
       if (!window || window.z === topRef.current) return list
@@ -504,37 +556,85 @@ export default function App() {
     [applyRules],
   )
 
+  /** How much of a card is inside the view, from 0 to 1. */
+  const visibleShare = useCallback((node: FileNodeType) => {
+    const inst = flowRef.current
+    const view = document.querySelector('.canvas-wrap')?.getBoundingClientRect()
+    if (!inst || !view) return 0
+    const { x, y } = inst.flowToScreenPosition(node.position)
+    const width = nodeWidth(node) * inst.getZoom()
+    const height = nodeHeight(node) * inst.getZoom()
+    const across = Math.min(x + width, view.right) - Math.max(x, view.left)
+    const down = Math.min(y + height, view.bottom) - Math.max(y, view.top)
+    return (Math.max(0, across) * Math.max(0, down)) / (width * height)
+  }, [])
+
   /** Back to its place on the canvas, also when its folder was hidden meanwhile. */
   const detach = useCallback(
     (id: string) => {
       const file = filesRef.current.find((f) => f.id === id)
       const rest = attachedRef.current.filter((a) => a.id !== id)
       applyRules(file ? withHidden(rulesRef.current, [{ kind: 'file', file }], false) : rulesRef.current, rest)
-      const inst = flowRef.current
-      const view = document.querySelector('.canvas-wrap')?.getBoundingClientRect()
       const node = nodesRef.current.find((n) => n.id === id)
-      if (!inst || !view || !node) return
-      const from = inst.flowToScreenPosition(node.position)
-      const right = from.x + nodeWidth(node) * inst.getZoom()
-      const bottom = from.y + nodeHeight(node) * inst.getZoom()
-      const inView = right > view.left && from.x < view.right && bottom > view.top && from.y < view.bottom
-      if (inView) setNodes((nds) => nds.map((n) => (!!n.selected === (n.id === id) ? n : { ...n, selected: n.id === id })))
+      if (!node) return
+      if (visibleShare(node) > 0) setNodes((nds) => nds.map((n) => (!!n.selected === (n.id === id) ? n : { ...n, selected: n.id === id })))
       else focusNode(id)
     },
-    [applyRules, setNodes, focusNode],
+    [applyRules, setNodes, focusNode, visibleShare],
   )
 
   const place = useCallback(
-    (id: string, placement: Placement) =>
-      setAttached((list) => list.map((a) => (a.id === id ? { ...a, placement } : a))),
+    (id: string, placement: Placement) => {
+      if (id === CLAUDE_WINDOW) setClaude((c) => ({ ...c, placement }))
+      else setAttached((list) => list.map((a) => (a.id === id ? { ...a, placement } : a)))
+    },
     [],
   )
   const dock = useCallback(
-    (id: string, side: Side | null) =>
+    (id: string, side: Side | null) => {
+      if (id === CLAUDE_WINDOW) {
+        setClaude((c) => ({ ...c, placement: { ...c.placement, dock: side } }))
+        return
+      }
       setAttached((list) =>
         list.map((a) => (a.id === id ? { ...a, placement: { ...a.placement, dock: side } } : a)),
-      ),
+      )
+    },
     [],
+  )
+
+  // --- Claude's edits -------------------------------------------------------
+  const touched = useClaude((s) => s.touched)
+  const followedRef = useRef(0)
+  const movedAtRef = useRef(0)
+  const pauseFollowing = useCallback(() => {
+    movedAtRef.current = Date.now()
+  }, [])
+  // Again when files arrive: a new one is only on the board once it is written.
+  useEffect(() => {
+    const inst = flowRef.current
+    if (!inst || !touched || touched.n === followedRef.current) return
+    const file = explorerFiles.find((f) => f.path === touched.path)
+    if (!file) return
+    followedRef.current = touched.n
+    const node = nodesRef.current.find((n) => n.id === file.id)
+    if (!node || offRef.current.has(file.id) || !useClaude.getState().follow) return
+    if (Date.now() - movedAtRef.current < FOLLOW_PAUSE_MS) return
+    const zoom = inst.getZoom()
+    if (zoom >= useApp.getState().previewThreshold && visibleShare(node) > 0.6) return
+    // Not selected: that would change what the user is pointing Claude to.
+    void inst.setCenter(node.position.x + nodeWidth(node) / 2, node.position.y + nodeHeight(node) / 2, {
+      zoom: Math.max(zoom, 0.8),
+      duration: 300,
+    })
+  }, [touched, explorerFiles, visibleShare])
+
+  const openPath = useCallback(
+    (path: string) => {
+      const file = filesRef.current.find((f) => f.path === path)
+      if (file) focusNode(file.id)
+    },
+    [focusNode],
   )
 
   const focusFolder = useCallback(
@@ -553,6 +653,14 @@ export default function App() {
 
   const selected = nodes.filter((n) => n.selected)
   const selectedId = selected.length === 1 ? selected[0].id : null
+  const unsaved = useApp((s) => s.unsaved)
+  const selectedPaths = selected.map((n) => n.data.path).join('\0')
+  useEffect(() => {
+    window.canvas?.claude.setBoard({
+      selected: selectedPaths ? selectedPaths.split('\0') : [],
+      unsaved: Object.keys(unsaved),
+    })
+  }, [selectedPaths, unsaved])
 
   const setNodeSize = useCallback(
     (id: string, width: number, height: number) => {
@@ -618,6 +726,9 @@ export default function App() {
         case 'toggle-explorer':
           store.toggleExplorer()
           break
+        case 'toggle-claude':
+          if (store.plugins['claude-code']) toggleClaude()
+          break
         case 'toggle-plugins':
           store.togglePluginsPanel()
           break
@@ -656,7 +767,7 @@ export default function App() {
           break
       }
     },
-    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow, attach],
+    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow, attach, toggleClaude],
   )
 
   // --- Right-click menus ----------------------------------------------------
@@ -688,6 +799,9 @@ export default function App() {
       const file = key.startsWith('f:') && explorerFiles.find((f) => f.id === key.slice(2))
       open(file ? filesMenu([file], ops) : folderMenu(key.slice(2), ops))
       return
+    }
+    if (target.closest(`.screen-window[data-window="${CLAUDE_WINDOW}"]`)) {
+      return open(claudeMenu(claude.placement.dock, ops, CLAUDE_WINDOW))
     }
     const editor = target.closest('.monaco-editor')
     if (!editor && target.closest('textarea, input:not([type="range"])')) return open([textMenu()])
@@ -766,6 +880,11 @@ export default function App() {
         runAction('open-folder')
         return
       }
+      if (mod && key === 'j') {
+        e.preventDefault()
+        runAction('toggle-claude')
+        return
+      }
       if (mod && key === 'b') {
         e.preventDefault()
         runAction('toggle-explorer')
@@ -803,9 +922,8 @@ export default function App() {
   const regionsOn = !!plugins['folder-regions']
   const gridOn = !!plugins['grid-background']
   const gpuOn = useApp(selectGpu)
-  const unsaved = useApp((s) => s.unsaved)
 
-  const windows = attached.flatMap(({ id, placement, z }) => {
+  const windows: ScreenWindow[] = attached.flatMap(({ id, placement, z }) => {
     // Gone when the file was deleted on disk.
     const data = nodes.find((n) => n.id === id)?.data
     if (!data) return []
@@ -819,10 +937,28 @@ export default function App() {
       content: <FileWindow id={id} data={data} />,
     }]
   })
+  if (claudeOpen) {
+    windows.push({
+      id: CLAUDE_WINDOW,
+      title: 'Claude Code',
+      accent: CLAUDE_ACCENT,
+      placement: claude.placement,
+      z: claude.z,
+      closable: true,
+      status: <ClaudeStatus label />,
+      content: (
+        <ClaudeWindow
+          folder={folder}
+          selectedCount={folder ? selected.length : 0}
+          onOpenFolder={() => void openFolder()}
+        />
+      ),
+    })
+  }
 
   return (
     <div className="app" onContextMenu={onContextMenu}>
-      <AppMenuBar onAction={runAction} selectedCount={selected.length} hiddenCount={hidden.size} />
+      <AppMenuBar onAction={runAction} selectedCount={selected.length} hiddenCount={hidden.size} claudeOpen={claudeOpen} />
       <div className="app__body">
         {explorerOpen && (
           <Explorer
@@ -836,6 +972,7 @@ export default function App() {
             onDetach={detach}
             onFocusFile={focusNode}
             onFocusFolder={focusFolder}
+            onOpenPath={openPath}
           />
         )}
 
@@ -848,7 +985,7 @@ export default function App() {
               paddingRight: windows.some((w) => w.placement.dock === 'right') ? dockSize(dockWidths.right) : 0,
             }}
           >
-          <div className={`canvas-wrap${gpuOn ? ' gpu-canvas' : ''}`} onPointerMove={onCanvasPointerMove}>
+          <div className={`canvas-wrap${gpuOn ? ' gpu-canvas' : ''}`} onPointerMove={onCanvasPointerMove} onPointerDownCapture={pauseFollowing} onWheelCapture={pauseFollowing}>
             <NodeActionsContext.Provider value={nodeActions}>
             <ReactFlow
               nodes={flowNodes}
@@ -918,7 +1055,7 @@ export default function App() {
             onDockWidth={setDockWidth}
             onPlace={place}
             onRaise={raise}
-            onDetach={detach}
+            onDetach={(id) => (id === CLAUDE_WINDOW ? toggleClaude() : detach(id))}
           />
           </div>
         </main>

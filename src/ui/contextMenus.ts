@@ -1,6 +1,9 @@
 import { PLUGIN_LIST } from '../plugins/registry'
 import { useApp } from '../store'
 import type { Side } from '../screen/placement'
+import { keepChanges, useChanges } from '../changes/changes'
+import { undoChanges } from '../changes/ChangesPanel'
+import { claudeTerminal, stopClaude, useClaude } from '../claude/session'
 import { isOnDisk, saveFile } from '../workspace'
 import type { Target } from '../canvas/visibility'
 import type { AppAction } from './actions'
@@ -90,7 +93,12 @@ function fileItems(files: ExplorerFile[]): ContextMenuGroups {
   const many = files.length > 1
   const { unsaved } = useApp.getState()
   const modified = files.filter((f) => f.path in unsaved)
+  const { byPath } = useChanges.getState()
+  const changed = files.map((f) => f.path).filter((path) => path in byPath)
   return [
+    changed.length > 0
+      ? [item('Keep Changes', () => keepChanges(changed)), item('Undo Changes…', () => void undoChanges(changed))]
+      : [],
     modified.length > 0
       ? [item('Save', () => void (async () => {
           for (const { path } of modified) if (!(await saveFile(path))) return
@@ -160,6 +168,26 @@ export function boardMenu(ops: BoardOps): ContextMenuGroups {
       ...(Object.keys(useApp.getState().unsaved).length > 0
         ? [item('Save All', () => ops.run('save-all'), { shortcut: 'Ctrl+Shift+S' })]
         : []),
+    ],
+  ]
+}
+
+/** For the Claude Code window, docked on `side` or floating. */
+export function claudeMenu(side: Side | null, ops: Pick<BoardOps, 'dock' | 'run'>, id: string): ContextMenuGroups {
+  const terminal = claudeTerminal()
+  return [
+    [
+      ...(terminal.hasSelection() ? [item('Copy', () => terminal.copy(), { shortcut: 'Ctrl+C' })] : []),
+      item('Paste', () => void terminal.paste(), { shortcut: 'Ctrl+V' }),
+    ],
+    [
+      ...(side !== 'left' ? [item('Dock Left', () => ops.dock(id, 'left'))] : []),
+      ...(side !== 'right' ? [item('Dock Right', () => ops.dock(id, 'right'))] : []),
+      ...(side ? [item('Float', () => ops.dock(id, null))] : []),
+    ],
+    [
+      item('Hide Claude Code', () => ops.run('toggle-claude'), { shortcut: 'Ctrl+J' }),
+      ...(useClaude.getState().status === 'running' ? [item('Start Over', stopClaude)] : []),
     ],
   ]
 }

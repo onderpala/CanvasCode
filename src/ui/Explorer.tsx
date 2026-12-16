@@ -9,6 +9,8 @@ import {
 } from 'react'
 import { flushSync } from 'react-dom'
 import { buildTree, FOLDER_HUES, type FolderTree } from '../canvas/folders'
+import { changeKind, useChanges } from '../changes/changes'
+import { ChangesPanel, KIND_LETTER } from '../changes/ChangesPanel'
 import { languageBadge, languageColor } from '../canvas/languages'
 import type { Target } from '../canvas/visibility'
 import { PinIcon } from '../screen/ScreenLayer'
@@ -36,6 +38,8 @@ interface ExplorerProps {
   onDetach: (id: string) => void
   onFocusFile: (id: string) => void
   onFocusFolder: (path: string) => void
+  /** Show a file given its path. */
+  onOpenPath: (path: string) => void
 }
 
 type Row =
@@ -88,6 +92,7 @@ export const Explorer = memo(function Explorer({
   onDetach,
   onFocusFile,
   onFocusFolder,
+  onOpenPath,
 }: ExplorerProps) {
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(NOTHING)
@@ -383,6 +388,7 @@ export const Explorer = memo(function Explorer({
           </div>
         )}
       </div>
+      <ChangesPanel onOpen={onOpenPath} />
     </aside>
   )
 })
@@ -391,8 +397,10 @@ export const Explorer = memo(function Explorer({
 function FileMarks({ file }: { file: ExplorerFile }) {
   const live = useApp((s) => selectTier(file.id)(s) === 'live')
   const unsaved = useApp((s) => file.path in s.unsaved)
+  const kind = useChanges((s) => s.byPath[file.path] && changeKind(s.byPath[file.path]))
   return (
     <>
+      {kind && <span className={`change-letter is-${kind}`}>{KIND_LETTER[kind]}</span>}
       {unsaved && <span className="explorer__unsaved" title="Unsaved changes" />}
       {live && <span className="explorer__live" title="Open in a live editor" />}
     </>

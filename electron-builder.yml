@@ -3,12 +3,19 @@ productName: CanvasCode
 directories:
   output: release
   buildResources: resources
-# Vite bundles everything the app needs, so no node_modules are shipped.
+# Vite bundles everything except node-pty, the only entry in "dependencies".
 files:
   - dist
   - dist-electron
   - package.json
-  - '!node_modules'
+  - '!node_modules/node-addon-api'
+  - '!node_modules/node-pty/{deps,src,scripts,third_party,node-addon-api,typings}'
+  - '!node_modules/node-pty/prebuilds/{darwin-*,win32-arm64}'
+  - '!**/*.pdb'
+asarUnpack:
+  - node_modules/node-pty
+# node-pty ships with ready-made Windows and macOS builds.
+npmRebuild: false
 electronLanguages: [en-US, tr]
 publish: null
 win:

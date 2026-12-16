@@ -162,7 +162,7 @@ export class Workspace {
   private usesGit = false
 
   private constructor(
-    private readonly root: string,
+    readonly root: string,
     private readonly onChanges: (changes: WorkspaceChanges) => void,
   ) {}
 
@@ -208,7 +208,14 @@ export class Workspace {
     return opened
   }
 
-  private relative(full: string): string {
+  /** A path from outside, spelled the way the board spells it. */
+  match(full: string): string {
+    if (this.known.has(full) || process.platform === 'linux') return full
+    const lower = full.toLowerCase()
+    return [...this.known.keys()].find((file) => file.toLowerCase() === lower) ?? full
+  }
+
+  relative(full: string): string {
     return path.relative(this.root, full).split(path.sep).join('/')
   }
 
@@ -384,6 +391,14 @@ export class Workspace {
     const stat = await fs.lstat(full)
     this.remember(full, stat)
     return stat.mtimeMs
+  }
+
+  /** Put back an earlier version. The change is then reported like any other. */
+  async restore(full: string, content: string): Promise<void> {
+    const before = await fs.lstat(full).catch(() => null)
+    if (before && !before.isFile()) throw new Error('This is no longer a regular file.')
+    await fs.mkdir(path.dirname(full), { recursive: true })
+    await fs.writeFile(full, content, 'utf8')
   }
 
   async reload(full: string): Promise<LoadedFile | null> {

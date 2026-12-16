@@ -1,4 +1,5 @@
 import { applyDiskContent, diskVersions, isModified, markSaved, modelText, modelVersion } from './canvas/models'
+import { recordDiskChanges, recordSave, resetChanges } from './changes/changes'
 import { useApp } from './store'
 
 /** One source file as the main process reads it. */
@@ -34,6 +35,7 @@ export type SaveResult =
 export function trackFolder(files: LoadedFile[]): void {
   diskVersions.clear()
   for (const file of files) diskVersions.set(file.path, file.mtimeMs)
+  resetChanges(files)
 }
 
 export const isOnDisk = (path: string) => diskVersions.has(path)
@@ -72,11 +74,13 @@ async function write(path: string): Promise<boolean> {
   switch (result.status) {
     case 'saved':
       diskVersions.set(path, result.mtimeMs)
+      recordSave(path, content, result.mtimeMs)
       // Typing may have continued while the file was being written.
       markSaved(path, version)
       return true
     case 'reloaded':
       acceptFromDisk(result.file, true)
+      recordDiskChanges({ changed: [result.file], removed: [] })
       return true
     case 'cancelled':
       return false
