@@ -178,6 +178,17 @@ The window is laid out as an application shell around the canvas:
   it back. Files added later to a hidden folder are hidden too. *Show Only This*
   hides everything else, `Shift+H` shows everything. Reopening a folder starts
   with nothing hidden.
+- **Claude Code** — the *Claude* button or `Ctrl+J` runs your own installed
+  [Claude Code](https://code.claude.com/docs) in a window, in the opened folder,
+  with your login, settings and permissions. Selected cards are sent along with
+  each message, the card being edited gets a green frame, and *Follow edits*
+  moves the canvas to it. The session lives on while the window is hidden.
+  Claude Code reports its steps through hooks to a server on `127.0.0.1` that
+  only accepts this session's token (`electron/claude.ts`).
+- **Changed files** — every file changed by Claude or another program is listed
+  under the Explorer with its line counts, and framed in orange, until you keep
+  or undo the change. Undo goes back to the version before the first change; new
+  files go to the trash. The list starts over when the folder is opened again.
 - **Attaching files to the screen** — the pin on a card, *Attach to Screen* in
   the right-click menu, or `A`. The file moves into a window that stays put
   while the canvas moves. Drag its title bar anywhere; drop it at the left or
@@ -209,6 +220,9 @@ electron/workspace.ts     opened folder: listing, watching, saving
 src/workspace.ts          page side of the same: saving, taking over disk changes
 src/canvas/board.ts       all nodes on the board, and which ones are mounted
 src/canvas/visibility.ts  which files are hidden, as rules on folders and files
+electron/claude.ts        Claude Code process, and the server its hooks report to
+src/claude/               terminal and window for Claude Code
+src/changes/              record of changed files, to keep or undo
 src/screen/               windows attached to the screen: frame, placement, file editor
 src/ui/contextMenus.ts    what each right-click menu offers
 electron/preload.ts       canvas.openFolder + menu action bridge

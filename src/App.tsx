@@ -64,7 +64,7 @@ import { dockSize, ScreenLayer, type ScreenWindow } from './screen/ScreenLayer'
 import { firstPlacement, type Placement, type Side } from './screen/placement'
 import { recordDiskChanges } from './changes/changes'
 import { CLAUDE_WINDOW, ClaudeStatus, ClaudeWindow } from './claude/ClaudeWindow'
-import { claudeTerminal, resetClaude, stopClaude, useClaude, type ClaudeEvent, type ClaudeStart } from './claude/session'
+import { claudeTerminal, noteDiskChange, resetClaude, stopClaude, useClaude, type ClaudeEvent, type ClaudeStart } from './claude/session'
 import { languageColor } from './canvas/languages'
 import { MiniMapCanvas } from './canvas/MiniMapCanvas'
 import { FolderRegions } from './canvas/FolderRegions'
@@ -152,11 +152,15 @@ function applyChanges(
   changes: WorkspaceChanges,
   kept: ReadonlySet<string>,
   unplaced: ReadonlySet<string>,
+  deleted: Map<string, FileNodeType>,
 ): FileNodeType[] {
   const changed = new Map(changes.changed.map((file) => [file.path, file]))
   const removed = new Set(changes.removed.filter((path) => !changed.has(path) && !kept.has(path)))
   const next = nodes.flatMap((node) => {
-    if (removed.has(node.data.path)) return []
+    if (removed.has(node.data.path)) {
+      deleted.set(node.data.path, node)
+      return []
+    }
     const file = changed.get(node.data.path)
     changed.delete(node.data.path)
     if (!file || file.content === node.data.content) return [node]
@@ -164,6 +168,12 @@ function applyChanges(
   })
   // Whatever is left is new.
   for (const file of [...changed.values()].sort(byPath)) {
+    // Back from being deleted, as an undo does: the same card in the same place.
+    const old = deleted.get(file.path)
+    if (old) {
+      next.push({ ...old, selected: false, data: { ...old.data, content: file.content } })
+      continue
+    }
     const item = fileItem(file)
     const [node] = placeByFolder([item])
     const others = next.filter((n) => !unplaced.has(n.id)).map(toItem)
@@ -265,6 +275,9 @@ export default function App() {
 
   // Before paint, so the GPU canvas draws moved cards in the same frame.
   useLayoutEffect(() => useBoard.setState({ nodes: visible }), [visible])
+
+  /** Cards of files deleted since the board was made. */
+  const deletedRef = useRef(new Map<string, FileNodeType>())
 
   const mounted = useBoard((s) => s.mounted)
   const hovered = useBoard((s) => s.hovered)
@@ -372,6 +385,7 @@ export default function App() {
   const startBoard = useCallback(
     (board: FileNodeType[]) => {
       layoutRef.current = { positions: new Map(board.map((n) => [n.id, n.position])), unplaced: new Set() }
+      deletedRef.current = new Map()
       setRules(NO_RULES)
       setAttached(NOTHING_ATTACHED)
       setNodes(board)
@@ -429,13 +443,14 @@ export default function App() {
       window.canvas?.onWorkspaceChanges((changes) => {
         const { notify } = useApp.getState()
         recordDiskChanges(changes)
+        if (changes.changed.length > 0) noteDiskChange(changes.changed[0].path)
         const kept = changes.changed.filter((file) => !acceptFromDisk(file)).map((f) => f.path)
         const lost = changes.removed.filter(isModified)
         if (kept.length + lost.length > 0) {
           const names = [...kept, ...lost].map((path) => path.split(/[\\/]/).pop()).join(', ')
           notify(`${names} changed on disk. Your unsaved edits are kept; saving will ask before overwriting.`)
         }
-        setNodes((nds) => applyChanges(nds, changes, new Set(lost), layoutRef.current.unplaced))
+        setNodes((nds) => applyChanges(nds, changes, new Set(lost), layoutRef.current.unplaced, deletedRef.current))
         const before = new Set(nodesRef.current.map((n) => n.data.path))
         const added = changes.changed.filter((f) => !before.has(f.path)).length
         setTotalFiles((total) => total + added - (changes.removed.length - lost.length))

@@ -32,6 +32,12 @@ export const useClaude = create<ClaudeState>(() => ({ ...OFF, follow: true }))
 
 let visits = 0
 
+/** Claude often edits with a command, which names no file: go by what changed meanwhile. */
+export function noteDiskChange(path: string): void {
+  const { activity, editing } = useClaude.getState()
+  if (activity === 'working' && editing.length === 0) useClaude.setState({ touched: { path, n: ++visits } })
+}
+
 /**
  * The one terminal, kept outside React: closing its window or moving it between
  * places must not lose what is on it, or stop what runs in it.

@@ -1,6 +1,6 @@
 // Start a packaged app, check that the board and a live editor come up, and
 // save a screenshot. Usage: node scripts/smoke.mjs <executable> [screenshot.png]
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -26,6 +26,21 @@ async function until(what, check, ms = 60_000) {
 }
 
 try {
+  // The terminal's native part is easy to lose in packaging, and only loads on use.
+  const pty = path.join(path.dirname(executable), 'resources', 'app.asar.unpacked', 'node_modules', 'node-pty')
+  const echoed = execFileSync(
+    executable,
+    [
+      '-e',
+      `const shell = process.platform === 'win32' ? ['cmd.exe', ['/c', 'echo terminal works']] : ['/bin/sh', ['-c', 'echo terminal works']]
+       const terminal = require(${JSON.stringify(pty)}).spawn(...shell, {})
+       terminal.onData((data) => process.stdout.write(data))
+       terminal.onExit(() => setTimeout(() => process.exit(), 300))`,
+    ],
+    { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8', timeout: 30_000 },
+  )
+  if (!echoed.includes('terminal works')) throw new Error(`The terminal does not work: ${echoed}`)
+
   const target = await until('the window', async () => {
     const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()
     return targets.find((t) => t.url.startsWith('app://'))
