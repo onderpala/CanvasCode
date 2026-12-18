@@ -11,6 +11,8 @@ const SHORTCUTS: Array<[string, string]> = [
   ['Ctrl/Cmd + T', 'Show or hide terminals'],
   ['Ctrl/Cmd + Shift + T', 'New terminal'],
   ['Ctrl/Cmd + Shift + B', 'Show or hide the web preview'],
+  ['Ctrl/Cmd + Shift + O', 'Show or hide the browser'],
+  ['Ctrl/Cmd + Shift + K', 'Lock or unlock the canvas'],
   ['Ctrl/Cmd + Shift + P', 'Toggle Plugins panel'],
   ['Ctrl/Cmd + Shift + L', 'Toggle light / dark theme'],
   ['1 / 2 / 3', 'Switch mode: Naive / Counter-scale / Overlay'],

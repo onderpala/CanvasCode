@@ -26,7 +26,7 @@ import { LodController } from './canvas/LodController'
 import { OverlayLayer } from './canvas/OverlayLayer'
 import { Stats } from './ui/Stats'
 import { AppMenuBar } from './ui/AppMenuBar'
-import { Explorer, type ExplorerFile, type NameEdit } from './ui/Explorer'
+import { Explorer, utf8Length, type ExplorerFile, type NameEdit } from './ui/Explorer'
 import { PluginsPanel, type PluginActions } from './ui/PluginsPanel'
 import { ShortcutsModal } from './ui/ShortcutsModal'
 import type { AppAction } from './ui/actions'
@@ -45,11 +45,11 @@ import {
   type TextCommand,
 } from './ui/contextMenus'
 import { generateNodes } from './sample/generate'
-import { selectGpu, useApp } from './store'
+import { selectGpu, useApp, type FolderColors, type Preferences } from './store'
 import { readSession, tidyNumber, withoutView, writeSession, type CanvasSession } from './canvas/session'
 import { toPx } from './canvas/fontSize'
 import { editorPool } from './canvas/editorPool'
-import { peekModel, disposeUnreferenced, isModified, pathOfModel, resetModels } from './canvas/models'
+import { peekModel, modelText, disposeUnreferenced, isModified, pathOfModel, resetModels } from './canvas/models'
 import {
   acceptFromDisk,
   acceptMoves,
@@ -82,12 +82,14 @@ import { claudeTerminal, noteDiskChange, resetClaude, stopClaude, useClaude, typ
 import { CanvasPanels, type PanelView } from './panels/CanvasPanels'
 import { around, besideBoard, settle as settlePanelsBeside } from './panels/geometry'
 import {
-  activatePanel, addTerminal, canvasPanels, CLAUDE_PANEL, dropTerminals, front, getPanel, needPluginPanel, pluginPanel, PREVIEW_PANEL, raisePanel,
+  activatePanel, addTerminal, canvasPanels, CLAUDE_PANEL, dropTerminals, front, getPanel, needPluginPanel, pluginPanel, PREVIEW_PANEL, BROWSER_PANEL, raisePanel,
   removePanel, updatePanel, usePanels, WIDE_DOCK, type Panel,
 } from './panels/panels'
 import { describePicked } from './preview/picker'
 import { openInPreview, usePreview } from './preview/preview'
 import { PreviewWindow, reloadFocusedPreview } from './preview/PreviewWindow'
+import { BrowserWindow, listenForTabs } from './browser/BrowserWindow'
+import { ChangeTray } from './changes/ChangeTray'
 import { endTerminal, terminalView } from './terminal/terminals'
 import { ServerButton, TerminalWindow } from './terminal/TerminalWindow'
 import { findSuggestions, ignoredPaths, openProject, remember, useIgnore } from './ignore/ignore'
@@ -110,7 +112,8 @@ import { SideDock, sideWidth } from './ui/SideDock'
 import { INITIAL_WIDTHS, storedWidths, storeWidths, type PanelWidths } from './ui/panelWidths'
 import { MiniMapCanvas } from './canvas/MiniMapCanvas'
 import { FolderRegions } from './canvas/FolderRegions'
-import { computeFolderRegions, FILE_GAP, findFreeSpot, folderHues, type FolderRegion } from './canvas/folders'
+import { computeFolderRegions, FILE_GAP, findFreeSpot, folderHues, type FolderRegion, type Rect } from './canvas/folders'
+import { arrange, shareInside, type ArrangeItem } from './canvas/arrange'
 import { hiddenIds, movedRules, NO_RULES, onlyShowing, withHidden, type FileRef, type HideRules, type Target } from './canvas/visibility'
 import { nodeAt, nodeHeight, nodeWidth, useBoard } from './canvas/board'
 import { byPath, layoutNodes, placeAsLeft, placeByFolder, placeReturning, toItem } from './canvas/placeByFolder'
@@ -126,6 +129,7 @@ interface CanvasBridge {
     changes: Array<{ path: string; content: string | null; mtimeMs: number | null }>,
   ) => Promise<string | null | undefined>
   saveSession: (root: string, text: string, wait: boolean) => void
+  sync: () => Promise<Outcome<{ up: number; down: number; skipped: number; canvas: string | null } | null>>
   files: FilesBridge
   git: GitBridge
   github: GitHubBridge
@@ -180,14 +184,14 @@ const GIT_PLACEMENT: Placement = {
   x: 24, y: 24, fromRight: false, fromBottom: false, width: GIT_WIDTH, height: 560, dock: 'left',
 }
 const GIT_ACCENT = '#8b9ab4'
-const PANEL_PLUGINS = { claude: 'claude-code', terminal: 'terminal', preview: 'web-preview' } as const
+const PANEL_PLUGINS = { claude: 'claude-code', terminal: 'terminal', preview: 'web-preview', browser: 'web-browser' } as const
 /** Following Claude's edits pauses this long after the user moves the canvas. */
 const FOLLOW_PAUSE_MS = 4000
 /** Longer than the move to a card, and the wait for its editor. */
 const REVEAL_DELAY_MS = 700
 /** The canvas is kept in its folder once nothing has changed for this long. */
 const SESSION_DELAY_MS = 700
-const SAVED_PANEL = /^(claude|preview|plugin:.+)$/
+const SAVED_PANEL = /^(claude|preview|browser|plugin:.+)$/
 const CHANGE_ACCENT = '#f0a23a'
 
 /** Files that are in the project but not on the canvas. */
@@ -606,7 +610,7 @@ export default function App() {
         return source && target ? [{ id: `link-${i}`, source, target }] : []
       }) as never[])
       for (const [id, { open, ...panel }] of Object.entries(session.panels)) {
-        if (id === CLAUDE_PANEL || id === PREVIEW_PANEL) updatePanel(id, panel)
+        if (id === CLAUDE_PANEL || id === PREVIEW_PANEL || id === BROWSER_PANEL) updatePanel(id, panel)
         const plugin = usePlugins.getState().installed.find((p) => pluginPanel(p.id) === id)
         if (plugin?.panel) updatePanel(needPluginPanel(plugin), { ...panel, open })
       }
@@ -635,6 +639,9 @@ export default function App() {
   const emptyFoldersRef = useRef(emptyFolders)
   emptyFoldersRef.current = emptyFolders
 
+  /** How things were before they were arranged, to go back to on unlocking. */
+  const lockRef = useRef<{ viewport: { x: number; y: number; zoom: number }; cards: Map<string, Rect & { id: string }>; panels: Map<string, Rect> } | null>(null)
+
   const takeSession = useCallback((): CanvasSession => {
     const { name, absent } = sessionRef.current!
     const paths = new Map(nodesRef.current.map((n) => [n.id, pathInside(toRef(n))]))
@@ -643,12 +650,17 @@ export default function App() {
       version: 1, view: null, cards: Object.fromEntries(absent), rules: {}, attached: [], fonts: {}, folders: [], links: [], panels: {},
     }
     const { fontSizes } = useApp.getState()
+    // While locked, things are kept where they were before being arranged.
+    const before = lockRef.current?.cards
     for (const node of nodesRef.current) {
-      const { path, width, height } = node.data
+      const was = before?.get(node.id)
+      const { path } = node.data
+      const { width, height } = was ?? node.data
+      const position = was ?? node.position
       const key = paths.get(node.id)!
       const lost = unplaced.has(node.id) && offRef.current.has(node.id)
       session.cards[key] = [
-        lost ? null : tidyNumber(node.position.x), lost ? null : tidyNumber(node.position.y), Math.round(width), Math.round(height),
+        lost ? null : tidyNumber(position.x), lost ? null : tidyNumber(position.y), Math.round(width), Math.round(height),
       ]
       if (path in fontSizes) session.fonts[key] = fontSizes[path]
     }
@@ -661,7 +673,7 @@ export default function App() {
       paths.has(source) && paths.has(target) ? [[paths.get(source)!, paths.get(target)!]] : [],
     )
     for (const { id, open, onCanvas, placed, rect, placement } of usePanels.getState().panels) {
-      if (SAVED_PANEL.test(id)) session.panels[id] = { open, onCanvas, placed: !!placed, rect, placement }
+      if (SAVED_PANEL.test(id)) session.panels[id] = { open, onCanvas, placed: !!placed, rect: lockRef.current?.panels.get(id) ?? rect, placement }
     }
     const inst = flowRef.current
     const canvas = document.querySelector('.canvas-wrap')?.getBoundingClientRect()
@@ -723,6 +735,9 @@ export default function App() {
         notify(`No supported source files in ${opened.name}.`)
         return
       }
+      // Another folder starts unlocked; what was arranged belonged to the old one.
+      lockRef.current = null
+      useApp.getState().setCanvasLocked(false)
       // Dispose old buffers before mounting the new board: a folder re-opened
       // after edits on disk should show disk content, not the cached model.
       resetModels()
@@ -762,6 +777,52 @@ export default function App() {
     },
     [startBoard],
   )
+
+  /** A canvas from another computer: the same files, laid out as there. */
+  const applySessionText = useCallback(
+    (text: string) => {
+      const kept = sessionRef.current
+      const session = readSession(text)
+      if (!kept || !session) return
+      lockRef.current = null
+      useApp.getState().setCanvasLocked(false)
+      const board = nodesRef.current.map((n) => ({ ...n, position: { ...n.position } }))
+      const insideOf = (node: FileNodeType) => pathInside(toRef(node))
+      const rules = new Map(Object.entries(session.rules).map(([key, hide]) => [`${kept.name}/${key}`, hide]))
+      const gone = hiddenIds(rules, board.map(toRef))
+      const unplaced = placeAsLeft(board, session.cards, insideOf, (n) => gone.has(n.id))
+      useApp.setState({
+        fontSizes: Object.fromEntries(board.flatMap((n) => {
+          const size = session.fonts[insideOf(n)]
+          return size === undefined ? [] : [[n.data.path, size]]
+        })),
+      })
+      startBoard(board, rules, { session, unplaced })
+      kept.exists = true
+      kept.text = null
+      keepSoon()
+    },
+    [startBoard],
+  )
+
+  const syncWithGitHub = useCallback(async () => {
+    const { notify } = useApp.getState()
+    if (!window.canvas) return
+    flushSession()
+    notify('Syncing with GitHub…')
+    const result = await window.canvas.sync()
+    if (!result.ok) return notify(`Not synced: ${result.message}`)
+    if (!result.value) return notify(null)
+    const { up, down, skipped, canvas } = result.value
+    if (canvas) applySessionText(canvas)
+    const parts = [
+      up === 0 && down === 0 ? 'Everything was already the same here and on GitHub.' : `${up} sent, ${down} brought back.`,
+      canvas ? 'The canvas is now as you left it on your other computer.' : '',
+      down > 0 ? 'Chats brought back are in Claude Code’s /resume list.' : '',
+      skipped > 0 ? `${skipped} chat${skipped === 1 ? ' is' : 's are'} too large for GitHub and stayed here.` : '',
+    ]
+    notify(parts.filter(Boolean).join(' '))
+  }, [flushSession, applySessionText])
 
   const openFolder = useCallback(async () => {
     if (!window.canvas) {
@@ -980,6 +1041,61 @@ export default function App() {
   /** When the user, or a command of theirs, last moved the canvas. */
   const movedAtRef = useRef(0)
 
+  // --- A locked canvas ---------------------------------------------------------
+
+  const arrangeView = useCallback(() => {
+    const inst = flowRef.current
+    const lock = lockRef.current
+    if (!inst || !lock) return
+    const view = clearView()
+    const topLeft = inst.screenToFlowPosition({ x: view.x, y: view.y }, { snapToGrid: false })
+    const bottomRight = inst.screenToFlowPosition({ x: view.right, y: view.bottom }, { snapToGrid: false })
+    const seen = { x: topLeft.x, y: topLeft.y, width: bottomRight.x - topLeft.x, height: bottomRight.y - topLeft.y }
+    const items: ArrangeItem[] = [
+      ...visibleNow().map((n) => ({ id: `card:${n.id}`, x: n.position.x, y: n.position.y, width: n.data.width, height: n.data.height })),
+      ...canvasPanels().map((p) => ({ id: `panel:${p.id}`, ...p.rect })),
+    ].filter((item) => shareInside(item, seen) > 0.3)
+    const done = arrange(items, view.width / view.height)
+    if (!done) return useApp.getState().notify('Nothing is in view to arrange.')
+    for (const item of items) {
+      const [kind, id] = [item.id.slice(0, item.id.indexOf(':')), item.id.slice(item.id.indexOf(':') + 1)]
+      const before = { x: item.x, y: item.y, width: item.width, height: item.height }
+      if (kind === 'card' && !lock.cards.has(id)) lock.cards.set(id, { id, ...before })
+      if (kind === 'panel' && !lock.panels.has(id)) lock.panels.set(id, before)
+    }
+    nodesRef.current = nodesRef.current.map((n) => {
+      const rect = done.rects.get(`card:${n.id}`)
+      return rect ? { ...withSize(n, rect), position: { x: rect.x, y: rect.y } } : n
+    })
+    setNodes(nodesRef.current)
+    for (const [key, rect] of done.rects) if (key.startsWith('panel:')) updatePanel(key.slice(6), { rect })
+    const { frame: box } = done
+    centreOn(inst, box.x + box.width / 2, box.y + box.height / 2, Math.min(MAX_ZOOM, (view.width / box.width) * 0.98), 300, true)
+  }, [setNodes, visibleNow])
+
+  const setLocked = useCallback((locked: boolean) => {
+    const inst = flowRef.current
+    const store = useApp.getState()
+    if (locked === store.canvasLocked || !inst) return
+    if (locked) {
+      lockRef.current = { viewport: inst.getViewport(), cards: new Map(), panels: new Map() }
+      store.setCanvasLocked(true)
+      if (store.preferences.arrangeOnLock) arrangeView()
+      return
+    }
+    const lock = lockRef.current
+    lockRef.current = null
+    store.setCanvasLocked(false)
+    if (!lock) return
+    nodesRef.current = nodesRef.current.map((n) => {
+      const was = lock.cards.get(n.id)
+      return was ? { ...withSize(n, was), position: { x: was.x, y: was.y } } : n
+    })
+    setNodes(nodesRef.current)
+    for (const [id, rect] of lock.panels) if (getPanel(id)) updatePanel(id, { rect })
+    void inst.setViewport(lock.viewport, { duration: 300 })
+  }, [arrangeView, setNodes])
+
   // --- Windows attached to the screen ----------------------------------------
   const workAreaRef = useRef<HTMLDivElement | null>(null)
   const [dockWidths, setDockWidths] = useState<PanelWidths>(storedWidths)
@@ -1008,7 +1124,7 @@ export default function App() {
 
   /** Put a panel in front of the user, wherever it is. */
   const showPanel = useCallback((id: string) => {
-    updatePanel(id, { open: true })
+    updatePanel(id, { open: true, ...(id === BROWSER_PANEL ? { kept: true } : {}) })
     const panel = getPanel(id)
     const inst = flowRef.current
     if (!panel) return
@@ -1048,6 +1164,7 @@ export default function App() {
 
   // --- Plugins ---------------------------------------------------------------
   useEffect(startPlugins, [])
+  useEffect(listenForTabs, [])
   const [pluginDialog, setPluginDialog] = useState<'create' | 'install' | null>(null)
   const closePluginDialog = useCallback(() => setPluginDialog(null), [])
   useEffect(() => {
@@ -1476,6 +1593,12 @@ export default function App() {
         openPluginPanel(action.slice('plugin-panel:'.length))
         return
       }
+      if (action.startsWith('pref:')) {
+        const [key, value] = action.slice('pref:'.length).split(':') as [keyof Preferences, string | undefined]
+        if (key === 'folderColors') store.setPreference('folderColors', value as FolderColors)
+        else if (key in store.preferences) store.setPreference(key, !store.preferences[key] as never)
+        return
+      }
       if (action.startsWith('plugin-command:')) {
         const [frame, ...id] = action.slice('plugin-command:'.length).split(' ')
         runCommand(frame, id.join(' '), [])
@@ -1555,6 +1678,9 @@ export default function App() {
         case 'toggle-preview':
           if (window.canvas && store.plugins['web-preview']) togglePanel(PREVIEW_PANEL)
           break
+        case 'toggle-browser':
+          if (window.canvas && store.plugins['web-browser']) togglePanel(BROWSER_PANEL)
+          break
         case 'reload':
           if (!reloadFocusedPreview()) window.location.reload()
           break
@@ -1567,16 +1693,35 @@ export default function App() {
         case 'toggle-theme':
           store.toggleTheme()
           break
+        case 'sync-github':
+          void syncWithGitHub()
+          break
+        case 'toggle-lock':
+          setLocked(!store.canvasLocked)
+          break
+        case 'arrange-view':
+          if (!store.canvasLocked) {
+            // Locking is what keeps the way back.
+            if (!store.preferences.arrangeOnLock) {
+              setLocked(true)
+              arrangeView()
+            } else setLocked(true)
+          } else arrangeView()
+          break
         case 'zoom-in':
+          if (store.canvasLocked) break
           void inst?.zoomIn({ duration: 150 })
           break
         case 'zoom-out':
+          if (store.canvasLocked) break
           void inst?.zoomOut({ duration: 150 })
           break
         case 'fit-view':
+          if (store.canvasLocked) break
           fitBoard(visibleNow())
           break
         case 'zoom-reset':
+          if (store.canvasLocked) break
           void inst?.zoomTo(1, { duration: 150 })
           break
         case 'mode-naive':
@@ -1596,7 +1741,7 @@ export default function App() {
           break
       }
     },
-    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow, attach, togglePanel, toggleTerminals, newTerminal, toggleGit, openGitHub, openPluginPanel, startNaming],
+    [openFolder, reset, selfTest, fitBoard, saveCurrent, tidy, setHidden, applyRules, visibleNow, attach, togglePanel, toggleTerminals, newTerminal, toggleGit, openGitHub, openPluginPanel, startNaming, setLocked, arrangeView, syncWithGitHub],
   )
 
   // --- Right-click menus ----------------------------------------------------
@@ -1775,6 +1920,22 @@ export default function App() {
   const regionsOn = !!plugins['folder-regions']
   const gridOn = !!plugins['grid-background']
   const gpuOn = useApp(selectGpu)
+  const canvasLocked = useApp((s) => s.canvasLocked)
+  const showFileSizes = useApp((s) => s.preferences.showFileSizes)
+  const sizeOf = useMemo(() => {
+    if (!showFileSizes) return undefined
+    const contents = new Map(nodes.map((n) => [n.data.path, n.data.content]))
+    const sizes = new Map<string, number>()
+    return (path: string) => {
+      const text = modelText(path) ?? contents.get(path)
+      if (text === undefined) return null
+      // Unedited files keep their size; the text of an edited one is asked for again.
+      if (!isModified(path) && sizes.has(path)) return sizes.get(path)!
+      const size = utf8Length(text)
+      sizes.set(path, size)
+      return size
+    }
+  }, [showFileSizes, nodes])
 
   const windows: ScreenWindow[] = attached.flatMap(({ id, placement, z }) => {
     // Gone when the file was deleted on disk.
@@ -1840,17 +2001,20 @@ export default function App() {
         }
       case 'preview':
         return { content: <PreviewWindow claudeOn={!!plugins['claude-code']} onMenu={(x, y, click) => setMenu({ x, y, groups: [...pageMenu(click), ...panelMenu(panel, panelOps())] })} /> }
+      case 'browser':
+        return { content: <BrowserWindow onMenu={(x, y, click) => setMenu({ x, y, groups: [...pageMenu(click), ...panelMenu(panel, panelOps())] })} /> }
       case 'plugin': {
         const plugin = installedPlugins.find((p) => p.id === panel.plugin)!
         return { content: <PluginFrame key={plugin.revision} plugin={plugin} page="panel" /> }
       }
     }
   }
-  for (const panel of shownPanels) {
-    if (panel.onCanvas) continue
+  for (const panel of panels) {
+    if (panel.onCanvas || !isOn(panel) || !(panel.open || panel.kept)) continue
     windows.push({
       ...panel,
       ...panelView(panel),
+      hidden: !panel.open,
       closable: panel.kind === 'terminal' ? 'Close' : 'Hide',
       onCanvas: () => toCanvas(panel.id),
     })
@@ -1860,15 +2024,16 @@ export default function App() {
     left: explorerOpen ? sideWidth(dockWidths.explorer) : '0px',
     right: pluginsOpen ? sideWidth(dockWidths.plugins) : '0px',
   }
+  const seen = windows.filter((w) => !w.hidden)
   const coveredOn = (side: Side) =>
-    windows.some((w) => w.placement.dock === side)
-      ? `calc(${panelSides[side]} + min(${dockWidths[side]}px, (100vw - ${panelSides.left} - ${panelSides.right}) * ${maxDock(windows)}))`
+    seen.some((w) => w.placement.dock === side)
+      ? `calc(${panelSides[side]} + min(${dockWidths[side]}px, (100vw - ${panelSides.left} - ${panelSides.right}) * ${maxDock(seen)}))`
       : panelSides[side]
   const covered = { left: coveredOn('left'), right: coveredOn('right') }
 
   return (
     <div className="app" onContextMenu={onContextMenu}>
-      <AppMenuBar onAction={runAction} selectedCount={selected.length} hiddenCount={hidden.size} claudeOpen={claudeOpen} terminalOpen={shownPanels.some((p) => p.kind === 'terminal')} previewOpen={shownPanels.some((p) => p.kind === 'preview')} gitOpen={gitWindow.open} folderOpen={folder !== null} />
+      <AppMenuBar onAction={runAction} selectedCount={selected.length} hiddenCount={hidden.size} claudeOpen={claudeOpen} terminalOpen={shownPanels.some((p) => p.kind === 'terminal')} previewOpen={shownPanels.some((p) => p.kind === 'preview')} browserOpen={shownPanels.some((p) => p.kind === 'browser')} gitOpen={gitWindow.open} folderOpen={folder !== null} />
       <div className="app__body">
           <div className={`canvas-wrap${gpuOn ? ' gpu-canvas' : ''}`} onPointerMove={onCanvasPointerMove} onPointerDownCapture={pauseFollowing} onWheelCapture={pauseFollowing}>
             <NodeActionsContext.Provider value={nodeActions}>
@@ -1889,6 +2054,12 @@ export default function App() {
               deleteKeyCode={null}
               maxZoom={MAX_ZOOM}
               onMoveEnd={keepSoon}
+              // Locked: the view stays, and the wheel goes to what is under the pointer.
+              panOnDrag={!canvasLocked}
+              zoomOnScroll={!canvasLocked}
+              zoomOnPinch={!canvasLocked}
+              zoomOnDoubleClick={!canvasLocked}
+              preventScrolling={!canvasLocked}
               proOptions={{ hideAttribution: false }}
               // On the GPU canvas a node is just a hit target, cheap to mount, and
               // every mounted one costs the browser time per frame. The DOM tiers
@@ -1927,6 +2098,8 @@ export default function App() {
             {/* Not inside the canvas, so that its width changes nothing there. */}
             <div className={CLEAR_VIEW} ref={setClearEl} style={{ left: covered.left, right: covered.right }}>
             <Stats />
+            {/* The Explorer lists them too; this is for when it is closed. */}
+            {folder && !explorerOpen && <ChangeTray onOpen={openPath} onReview={showReview} />}
             {hidden.size > 0 && visible.length === 0 && (
               <div className="board-empty">
                 <p>Every file is hidden.</p>
@@ -1949,6 +2122,7 @@ export default function App() {
           <SideDock side="left" label="the explorer" width={dockWidths.explorer} min={180} initial={INITIAL_WIDTHS.explorer} onWidth={(width) => setDockWidth('explorer', width)}>
           <Explorer
             files={explorerFiles}
+            sizeOf={showFileSizes ? sizeOf : undefined}
             emptyFolders={emptyFolders}
             edit={nameEdit}
             onEdit={folder === null ? null : startNaming}

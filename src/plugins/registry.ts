@@ -8,6 +8,7 @@ export type PluginId =
   | 'claude-code'
   | 'terminal'
   | 'web-preview'
+  | 'web-browser'
   | 'fit-cards'
   | 'auto-ignore'
   | 'change-highlights'
@@ -49,6 +50,14 @@ export const PLUGIN_LIST: PluginDef[] = [
     id: 'web-preview',
     name: 'Web Preview',
     description: 'Shows a web page, such as your dev server, and lets you inspect and point Claude to parts of it.',
+    version: '1.0.0',
+    category: 'Tools',
+    defaultEnabled: true,
+  },
+  {
+    id: 'web-browser',
+    name: 'Browser',
+    description: 'A web browser with tabs, for reading up on things or music while you work. Its sign-ins can come from Brave or Chrome, and stay apart from the preview.',
     version: '1.0.0',
     category: 'Tools',
     defaultEnabled: true,

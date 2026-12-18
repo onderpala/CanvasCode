@@ -3,6 +3,7 @@ import { useStore, useStoreApi, ViewportPortal, type ReactFlowState } from '@xyf
 import type { Rect } from '../canvas/folders'
 import { CloseIcon, HANDLES, PinIcon } from '../screen/ScreenLayer'
 import { stretch } from './geometry'
+import { useApp } from '../store'
 import { activatePanel, updatePanel, usePanels, type Panel } from './panels'
 
 export interface PanelView {
@@ -21,7 +22,7 @@ interface CanvasPanelsProps {
 /** Panels that live on the canvas and move and zoom with it, like the files. */
 export function CanvasPanels({ view, isOn, ...actions }: CanvasPanelsProps) {
   const panels = usePanels((s) => s.panels)
-  const shown = panels.filter((p) => p.open && p.onCanvas && isOn(p))
+  const shown = panels.filter((p) => (p.open || p.kept) && p.onCanvas && isOn(p))
 
   // Input goes to the panel last clicked, until a click elsewhere.
   useEffect(() => {
@@ -50,6 +51,7 @@ const MARGIN = 0.25
 function CanvasPanel({ panel, status, content, onAttach, onClose }: PanelView & Omit<CanvasPanelsProps, 'view' | 'isOn'> & { panel: Panel }) {
   const { id, title, accent } = panel
   const active = usePanels((s) => s.active === id)
+  const locked = useApp((s) => s.canvasLocked)
   const storeApi = useStoreApi()
   const ref = useRef<HTMLElement | null>(null)
   const gesture = useRef<{ kind: string; x: number; y: number; rect: Rect; zoom: number; now: Rect | null } | null>(null)
@@ -102,14 +104,15 @@ function CanvasPanel({ panel, status, content, onAttach, onClose }: PanelView & 
   return (
     <section
       ref={ref}
-      className={`screen-window canvas-panel nopan nodrag${active ? ' nowheel is-active' : ''}${live ? ' is-moving' : ''}`}
+      className={`screen-window canvas-panel nopan nodrag${active || locked ? ' nowheel' : ''}${active ? ' is-active' : ''}${live ? ' is-moving' : ''}`}
       data-panel={id}
       aria-label={title}
       style={
         {
           left: rect.x, top: rect.y, width: rect.width, height: rect.height,
           // Hidden rather than removed: a page keeps its state, but stops drawing.
-          visibility: inView || live ? undefined : 'hidden',
+          visibility: (inView && panel.open) || live ? undefined : 'hidden',
+          pointerEvents: panel.open ? undefined : 'none',
           '--node-accent': accent,
         } as CSSProperties
       }
@@ -128,7 +131,7 @@ function CanvasPanel({ panel, status, content, onAttach, onClose }: PanelView & 
       <div className="screen-window__body">
         {content}
         {/* Until it is clicked, moving and zooming the canvas goes on over it. */}
-        {!active && <div className="canvas-panel__shield" />}
+        {!active && !locked && <div className="canvas-panel__shield" />}
       </div>
       {HANDLES.map((handle) => (
         <div key={handle} className={`screen-window__handle is-${handle}`} onPointerDown={begin(handle)} {...drag} />

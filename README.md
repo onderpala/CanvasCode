@@ -42,6 +42,24 @@ folder can come from anyone.
 Text size goes from 0 to 100, with 50 the ordinary size. *View → Font size* sets it for all
 files, and right-clicking files gives them one of their own.
 
+## Browser, lock, and your other computers
+
+*View → Browser* (Ctrl+Shift+O) is a web browser with tabs, apart from the web preview.
+What plays in it goes on while it is hidden. **Sign-ins** brings over the cookies of a
+Brave, Chrome, Chromium or Edge profile on this computer, so you stay signed in to the
+same sites; passwords are not copied. On Windows, profiles of newer Chrome versions keep
+their cookies in a way only Chrome can read, so those stay behind.
+
+**Lock** (Ctrl+Shift+K) keeps the view where it is: the wheel then scrolls the page or
+file under the pointer instead of zooming. Locking also arranges what is in view to fill
+it, closing the gaps (*View → Arrange When Locking*); unlocking puts everything back.
+
+*File → Sync Chats and Canvas with GitHub* keeps Claude Code's chats of the open folder and
+its canvas in a private repository of your account, `canvascode-sync`, which CanvasCode
+makes the first time. On another computer the same command brings them back, into
+Claude Code's `/resume` list there, even when the folder is somewhere else. A repository
+of that name that is public is never written to.
+
 ## Editors on a zoomable canvas
 
 CanvasCode began as a *spike*, a small throwaway experiment, to find out whether

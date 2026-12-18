@@ -1,6 +1,8 @@
 import { memo, useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { useStoreApi, ViewportPortal } from '@xyflow/react'
-import { FOLDER_HUES, type FolderRegion } from './folders'
+import { type FolderRegion } from './folders'
+import { hueColor, regionAlpha, zoomFade } from './folderColors'
+import { useApp } from '../store'
 
 /** Pointer travel, in screen px, before a press on a folder name counts as a drag. */
 const DRAG_THRESHOLD = 4
@@ -66,6 +68,9 @@ export const FolderRegions = memo(function FolderRegions({
     }
   }, [storeApi])
 
+  const look = useApp((s) => s.preferences)
+  const alpha = regionAlpha(look)
+  const fade = zoomFade(labelZoom, look)
   const shown = labelsOnly
     ? regions.filter((r) => r.width * labelZoom >= MIN_LABEL_WIDTH)
     : regions
@@ -74,6 +79,7 @@ export const FolderRegions = memo(function FolderRegions({
     <ViewportPortal>
       <div
         className="folder-regions"
+        style={{ '--region-fill': `${alpha.fill * fade.fill * 100}%`, '--region-border': `${alpha.border * fade.border * 100}%` } as CSSProperties}
         ref={(el) => {
           layerRef.current = el
           if (el) {
@@ -83,7 +89,7 @@ export const FolderRegions = memo(function FolderRegions({
         }}
       >
         {shown.map((region) => (
-          <Region key={region.path} region={region} onFocus={onFocus} onMove={onMove} />
+          <Region key={region.path} region={region} hue={hueColor(region.hue, look)} onFocus={onFocus} onMove={onMove} />
         ))}
       </div>
     </ViewportPortal>
@@ -92,10 +98,12 @@ export const FolderRegions = memo(function FolderRegions({
 
 function Region({
   region,
+  hue,
   onFocus,
   onMove,
 }: {
   region: FolderRegion
+  hue: string | null
   onFocus: FolderRegionsProps['onFocus']
   onMove: FolderRegionsProps['onMove']
 }) {
@@ -139,7 +147,7 @@ function Region({
           transform: `translate(${region.x}px, ${region.y}px)`,
           width: region.width,
           height: region.height,
-          '--hue': region.hue === null ? undefined : FOLDER_HUES[region.hue % FOLDER_HUES.length],
+          '--hue': hue ?? undefined,
           '--folder-header': `${region.header}px`,
         } as CSSProperties
       }

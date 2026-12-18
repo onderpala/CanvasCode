@@ -1,6 +1,7 @@
 import type { ReactFlowInstance } from '@xyflow/react'
 import { create } from 'zustand'
 import type { Rect } from './folders'
+import { useApp } from '../store'
 
 /**
  * The canvas fills the window and side panels lie over it, so opening or
@@ -19,7 +20,9 @@ interface Instance {
 }
 
 /** Bring a point of the board to the middle of the uncovered part. */
-export function centreOn(inst: Instance, x: number, y: number, zoom: number, duration: number): void {
+export function centreOn(inst: Instance, x: number, y: number, zoom: number, duration: number, force = false): void {
+  // A locked canvas stays where the user put it, whatever asks to move it.
+  if (useApp.getState().canvasLocked && !force) return
   const view = clearView()
   const canvas = document.querySelector('.canvas-wrap')!.getBoundingClientRect()
   void inst.setViewport(

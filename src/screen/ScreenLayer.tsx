@@ -17,6 +17,8 @@ export interface ScreenWindow {
   closable?: 'Hide' | 'Close'
   /** Set for windows that can also be a card on the canvas. */
   onCanvas?: () => void
+  /** Kept in the page while closed, so what plays in it goes on. */
+  hidden?: boolean
 }
 
 interface ScreenLayerProps {
@@ -44,8 +46,9 @@ export const maxDock = (windows: ScreenWindow[]) =>
 export function ScreenLayer({ windows, dockWidths, onDockWidth, ...actions }: ScreenLayerProps) {
   const layerRef = useRef<HTMLDivElement | null>(null)
   const [preview, setPreview] = useState<Side | null>(null)
-  const max = maxDock(windows)
-  const docked = (side: Side) => windows.filter((w) => w.placement.dock === side)
+  const shown = windows.filter((w) => !w.hidden)
+  const max = maxDock(shown)
+  const docked = (side: Side) => shown.filter((w) => w.placement.dock === side)
 
   return (
     <div className="screen-layer" ref={layerRef}>
@@ -98,7 +101,7 @@ interface Gesture {
 }
 
 function Window({
-  window: { id, title, mark, accent, placement, z, content, status, closable, onCanvas },
+  window: { id, title, mark, accent, placement, z, content, status, closable, onCanvas, hidden },
   layer,
   dockWidth,
   maxDock,
@@ -200,6 +203,7 @@ function Window({
       zIndex: z,
     }
   }
+  if (hidden) style = { ...style, visibility: 'hidden', pointerEvents: 'none' }
 
   const handles = dock ? [dock === 'left' ? 'e' : 'w'] : HANDLES
   return (

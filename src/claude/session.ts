@@ -25,7 +25,24 @@ interface ClaudeState {
 
 const OFF = { status: 'off', message: null, activity: 'idle', editing: [], touched: null } as const
 
-export const useClaude = create<ClaudeState>(() => ({ ...OFF, follow: true }))
+const FOLLOW_KEY = 'canvascode:follow-claude'
+/** Off unless asked for: Claude often edits many files, and a moving canvas takes the eye away. */
+const storedFollow = () => {
+  try {
+    return localStorage.getItem(FOLLOW_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+export const useClaude = create<ClaudeState>(() => ({ ...OFF, follow: typeof localStorage === 'undefined' ? false : storedFollow() }))
+
+export function setFollow(follow: boolean): void {
+  useClaude.setState({ follow })
+  try {
+    localStorage.setItem(FOLLOW_KEY, String(follow))
+  } catch {}
+}
 
 let visits = 0
 

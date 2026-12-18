@@ -8,7 +8,8 @@ import {
   type KeyboardEvent,
 } from 'react'
 import { flushSync } from 'react-dom'
-import { buildTree, FOLDER_HUES, type FolderTree } from '../canvas/folders'
+import { buildTree, type FolderTree } from '../canvas/folders'
+import { hueColor } from '../canvas/folderColors'
 import { changeKind, useChanges } from '../changes/changes'
 import { ChangesPanel, KIND_LETTER } from '../changes/ChangesPanel'
 import { languageBadge, languageColor } from '../canvas/languages'
@@ -55,6 +56,8 @@ interface ExplorerProps {
   onReview: (path: string) => void
   /** Decide on files that look like noise. */
   onIgnored: () => void
+  /** Size of a file in bytes, when sizes are shown. */
+  sizeOf?: (path: string) => number | null
 }
 
 type Row =
@@ -119,9 +122,11 @@ export const Explorer = memo(function Explorer({
   onDetach,
   onFocusFile,
   onFocusFolder,
+  sizeOf,
   onReview,
   onIgnored,
 }: ExplorerProps) {
+  const look = useApp((s) => s.preferences)
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(NOTHING)
   const [cursor, setCursor] = useState<string | null>(null)
@@ -411,7 +416,7 @@ export const Explorer = memo(function Explorer({
                   className="explorer__folder"
                   viewBox="0 0 16 16"
                   fill="currentColor"
-                  style={row.hue === null ? undefined : { color: FOLDER_HUES[row.hue % FOLDER_HUES.length] }}
+                  style={hueColor(row.hue, look) ? { color: hueColor(row.hue, look)! } : undefined}
                   aria-hidden
                 >
                   <path d="M1.5 4A1.5 1.5 0 0 1 3 2.5h3l1.5 1.7H13A1.5 1.5 0 0 1 14.5 5.7V12A1.5 1.5 0 0 1 13 13.5H3A1.5 1.5 0 0 1 1.5 12z" />
@@ -446,6 +451,7 @@ export const Explorer = memo(function Explorer({
                 </span>
                 <span className="explorer__name">{row.file.name}</span>
                 <FileMarks file={row.file} />
+                {sizeOf && <span className="explorer__size">{formatSize(sizeOf(row.file.path))}</span>}
               </>
             )}
             {row.kind === 'file' && isAttached(row) ? (
@@ -575,6 +581,33 @@ function NameField({ label, placeholder, initial, onName, onDone }: NameFieldPro
       {problem && <span className="explorer__problem" role="alert">{problem}</span>}
     </>
   )
+}
+
+/** 1.2 KB: short, and the same width in every row. */
+export function formatSize(bytes: number | null): string {
+  if (bytes === null) return ''
+  if (bytes < 1000) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB']
+  let value = bytes / 1024
+  let unit = 0
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1024
+    unit++
+  }
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`
+}
+
+/** Bytes the text takes as UTF-8, as on disk. */
+export function utf8Length(text: string): number {
+  let bytes = text.length
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) continue
+    if (code < 0x800) bytes += 1
+    else if (code >= 0xd800 && code <= 0xdbff) i++, (bytes += 2)
+    else bytes += 2
+  }
+  return bytes
 }
 
 /** Subscribes alone, so a file going live does not re-render the whole tree. */

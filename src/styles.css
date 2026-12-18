@@ -1202,9 +1202,9 @@ body {
   top: 0;
   left: 0;
   border: calc(1px * clamp(1, var(--inv-zoom), 6)) solid
-    color-mix(in srgb, var(--hue) 42%, transparent);
+    color-mix(in srgb, var(--hue) var(--region-border, 42%), transparent);
   border-radius: 18px;
-  background: color-mix(in srgb, var(--hue) 8%, transparent);
+  background: color-mix(in srgb, var(--hue) var(--region-fill, 8%), transparent);
 }
 
 .folder-region[data-root] {
@@ -2903,4 +2903,394 @@ form.git__branch {
 
 .context-menu__slider button:not(:disabled):is(:hover, :focus-visible) {
   border-color: var(--accent);
+}
+
+/* --- Toolbar: icons, grouped ----------------------------------------------- */
+
+.menubar__toggles {
+  align-items: center;
+}
+
+.menubar__group {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.menubar__group .menubar__toggle {
+  border-color: transparent;
+}
+
+.menubar__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.menubar__toggle .icon {
+  flex: none;
+  opacity: 0.85;
+}
+
+.menubar__toggle.is-active .icon {
+  opacity: 1;
+}
+
+/* Narrow windows keep only the icons; the names are in the tooltips. */
+@media (max-width: 1320px) {
+  .menubar__label,
+  .menubar__branch {
+    display: none;
+  }
+
+  .menubar__toggle {
+    padding: 4px 7px;
+  }
+}
+
+/* --- Browser --------------------------------------------------------------- */
+
+.browser__tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  flex: none;
+  padding: 4px 6px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--border);
+}
+
+.browser__tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 60px;
+  max-width: 180px;
+  flex: 0 1 180px;
+  height: 26px;
+  padding: 0 4px 0 10px;
+  border-radius: 6px 6px 0 0;
+  color: var(--muted);
+  cursor: default;
+  user-select: none;
+}
+
+.browser__tab:hover {
+  background: var(--surface-raised);
+}
+
+.browser__tab.is-active {
+  background: var(--bg);
+  color: var(--text);
+}
+
+.browser__title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser__tab button,
+.browser__new {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.browser__tab button:hover,
+.browser__new:hover {
+  background: var(--accent-soft);
+}
+
+.browser__new {
+  align-self: center;
+  margin-bottom: 2px;
+  font-size: 15px;
+}
+
+.browser__sound {
+  color: var(--accent-text);
+}
+
+.browser__spinner {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border: 1.5px solid var(--border-bright);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: browser-spin 0.8s linear infinite;
+}
+
+@keyframes browser-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .browser__spinner {
+    animation: none;
+  }
+}
+
+/* Every tab stays loaded; only the one in front is seen. */
+.browser .preview__page webview {
+  position: absolute;
+  inset: 0;
+}
+
+.browser .preview__page webview.is-behind {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.browser__home form {
+  width: min(520px, 90%);
+}
+
+.browser__home input {
+  width: 100%;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--border-bright);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.browser__home input:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.browser__import {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 24px max(24px, calc(50% - 260px));
+  overflow: auto;
+  background: var(--surface);
+}
+
+.browser__import h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.browser__import p {
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.browser__sources {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.browser__sources label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.browser__sources label:hover {
+  background: var(--surface-raised);
+}
+
+.browser__sources em {
+  color: var(--muted);
+  font-style: normal;
+}
+
+.browser__problem {
+  color: var(--danger, #e5534b) !important;
+}
+
+.browser__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* --- Changed files, listed over the canvas -------------------------------- */
+
+.change-tray {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  z-index: 19;
+  width: max-content;
+  max-width: min(420px, calc(100% - 32px));
+  transform: translateX(-50%);
+  border: 1px solid var(--border-bright);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow, 0 6px 24px rgb(0 0 0 / 0.25));
+  font-size: 12px;
+}
+
+.change-tray.is-open {
+  width: min(420px, calc(100% - 32px));
+}
+
+.change-tray__head {
+  display: flex;
+  align-items: center;
+}
+
+.change-tray button {
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.change-tray__toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px 6px 12px;
+}
+
+.change-tray__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-2);
+}
+
+.change-tray__close {
+  width: 26px;
+  height: 26px;
+  margin-right: 3px;
+  border-radius: 50% !important;
+  color: var(--muted) !important;
+}
+
+.change-tray__close:hover {
+  background: var(--surface-raised) !important;
+}
+
+.change-tray ul {
+  max-height: 40vh;
+  margin: 0;
+  padding: 0 6px 6px;
+  overflow: auto;
+  list-style: none;
+  border-top: 1px solid var(--border);
+}
+
+.change-tray li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.change-tray li > button:first-child {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.change-tray li > button:first-child:not(:disabled):hover,
+.change-tray__diff:hover {
+  background: var(--surface-raised);
+}
+
+.change-tray__name {
+  white-space: nowrap;
+}
+
+.change-tray__folder {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.change-tray__count {
+  display: flex;
+  gap: 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.change-tray__count .is-added {
+  color: var(--good);
+}
+
+.change-tray__count .is-removed {
+  color: var(--danger, #e5534b);
+}
+
+.change-tray__diff {
+  padding: 3px 7px;
+  border-radius: 6px;
+  color: var(--muted) !important;
+  font-size: 11px !important;
+}
+
+.explorer__size {
+  flex: none;
+  margin-left: auto;
+  padding-left: 6px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The window buttons always stay; on a very narrow window the toggles give way. */
+.window-controls {
+  flex: none;
+}
+
+.menubar__toggles {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.menubar__group,
+.menubar__toggle {
+  flex: none;
+}
+
+@media (max-width: 900px) {
+  .menubar__group[aria-label='Web'],
+  .menubar__group[aria-label='Run'] {
+    gap: 0;
+  }
+
+  .menubar__toggle {
+    padding: 4px 5px;
+  }
 }

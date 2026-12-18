@@ -5,7 +5,8 @@ import { paintCard } from './colorize'
 import { languageColor } from './languages'
 import { scheduleCanvasWork, type WorkHandle } from './workQueue'
 import { gridStep } from './GridBackground'
-import { FOLDER_HUES, type FolderRegion } from './folders'
+import { type FolderRegion } from './folders'
+import { hueColor, regionAlpha, zoomFade } from './folderColors'
 import {
   CARD_TEX_H,
   CARD_TEX_W,
@@ -332,12 +333,14 @@ export function SceneLayer({ regions }: SceneLayerProps) {
           tiles: tiled ? { ...tilesOf(slot.data), layers: slot.large } : undefined,
         }
       })
+      const look = useApp.getState().preferences
+      const alpha = regionAlpha(look)
       renderer!.setScene(
         regionsRef.current.map((r) => ({
           ...r,
-          color: r.hue === null ? colors.border : hexToRgb(FOLDER_HUES[r.hue % FOLDER_HUES.length]),
-          fill: r.hue === null ? 0.22 : 0.08,
-          border: r.hue === null ? 1 : 0.42,
+          color: hueColor(r.hue, look) ? hexToRgb(hueColor(r.hue, look)!) : colors.border,
+          fill: r.hue === null ? 0.22 : alpha.fill,
+          border: r.hue === null ? 1 : alpha.border,
         })),
         cards,
       )
@@ -355,7 +358,7 @@ export function SceneLayer({ regions }: SceneLayerProps) {
         scheduleLarge()
       }
       const grid = useApp.getState().plugins['grid-background']
-      renderer.draw(transform, size.width, size.height, grid ? gridStep(transform[2]) : 0, colors)
+      renderer.draw(transform, size.width, size.height, grid ? gridStep(transform[2]) : 0, colors, zoomFade(transform[2], useApp.getState().preferences))
     }
 
     const start = () => {
@@ -402,6 +405,7 @@ export function SceneLayer({ regions }: SceneLayerProps) {
         if (changed('line-metrics') || changed('change-highlights')) repaintAll()
         invalidateScene()
       }
+      if (s.preferences !== prev.preferences) invalidateScene()
       if (s.fontSize !== prev.fontSize || s.fontSizes !== prev.fontSizes) {
         repaintFiles((path) => selectFontPx(path)(s) !== selectFontPx(path)(prev))
       }

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { usePreview } from '../preview/preview'
-import { claudeTerminal, useClaude } from './session'
+import { claudeTerminal, setFollow, useClaude } from './session'
 
 interface ClaudeWindowProps {
   /** The opened folder, or null on the sample board. */
@@ -70,11 +70,11 @@ export function ClaudeWindow({ folder, selectedCount, onOpenFolder, onCanvas }: 
             <span className="claude__note">
               {attachedNote(selectedCount, element)}
             </span>
-            <label className="claude__follow" title="Move the canvas to the file Claude is editing">
+            <label className="claude__follow" title="Move the canvas to each file Claude edits. Off: changed files are only outlined, and listed over the canvas.">
               <input
                 type="checkbox"
                 checked={follow}
-                onChange={(e) => useClaude.setState({ follow: e.target.checked })}
+                onChange={(e) => setFollow(e.target.checked)}
               />
               Follow edits
             </label>

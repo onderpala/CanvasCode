@@ -126,6 +126,8 @@ uniform vec3 uHeader;
 uniform vec3 uBorder;
 uniform vec3 uChanged;
 uniform vec3 uEditing;
+// How much of the folders' fill and border is left at this zoom.
+uniform vec2 uRegion;
 in vec2 vPos;
 flat in vec2 vSize;
 flat in vec4 vColor;
@@ -155,7 +157,7 @@ void main() {
   if (vStyle.x < 0.5) {
     float w = clamp(1.0 / uCamera.z, 1.0, 6.0);
     float edge = clamp((d + w) / px + 0.5, 0.0, 1.0);
-    color = vec4(vColor.rgb, inside * mix(vStyle.z, vStyle.w, edge));
+    color = vec4(vColor.rgb, inside * mix(vStyle.z * uRegion.x, vStyle.w * uRegion.y, edge));
     return;
   }
 
@@ -403,6 +405,7 @@ export class SceneRenderer {
     height: number,
     gridStep: number,
     colors: SceneColors,
+    regionFade: { fill: number; border: number } = { fill: 1, border: 1 },
   ): void {
     const { gl } = this
     const canvas = gl.canvas as HTMLCanvasElement
@@ -436,6 +439,7 @@ export class SceneRenderer {
     gl.uniform3f(this.uniform(this.rects, 'uBorder'), ...colors.border)
     gl.uniform3f(this.uniform(this.rects, 'uChanged'), ...colors.changed)
     gl.uniform3f(this.uniform(this.rects, 'uEditing'), ...colors.editing)
+    gl.uniform2f(this.uniform(this.rects, 'uRegion'), regionFade.fill, regionFade.border)
     gl.uniform1i(this.uniform(this.rects, 'uLarge'), 1)
     gl.activeTexture(gl.TEXTURE1)
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.large)

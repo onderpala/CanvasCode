@@ -31,6 +31,13 @@ contextBridge.exposeInMainWorld('canvas', {
     if (wait) ipcRenderer.sendSync('workspace:session', root, text)
     else ipcRenderer.send('workspace:session', root, text)
   },
+  sync: () => ipcRenderer.invoke('sync:run'),
+  browser: {
+    signInSources: () => ipcRenderer.invoke('browser:sign-in-sources'),
+    importSignIns: (id: string) => ipcRenderer.invoke('browser:import-sign-ins', id),
+    clear: () => ipcRenderer.invoke('browser:clear'),
+    onOpen: listen('browser:open'),
+  },
   files: {
     newFolder: (parent: string, name: string) => ipcRenderer.invoke('files:new-folder', parent, name),
     newFile: (parent: string, name: string) => ipcRenderer.invoke('files:new-file', parent, name),

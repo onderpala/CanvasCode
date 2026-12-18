@@ -1,13 +1,15 @@
-import { app, BrowserWindow, ipcMain, dialog, protocol, net, shell, Menu } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, protocol, net, session, shell, Menu } from 'electron'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { leaveAppImage } from './appimage'
 import { ClaudeSession, commandLine, describeBoard, findClaude, sortFiles, suggestMessage } from './claude'
-import { clone, cloneName, Repository, type GitStatus } from './git'
+import { clone, cloneName, Repository, runGit, type GitStatus } from './git'
 import { GitHub } from './github'
 import { Plugins } from './plugins'
-import { guardPreview } from './preview'
+import { BROWSER_PARTITION, guardPreview } from './preview'
+import { findSignIns, readSignIns } from './signins'
+import { SYNC_REPO, syncProject } from './sync'
 import { homeFolder, ShellSession } from './shell'
 import { MAX_FILES, Workspace, type Entry, type LoadedFile, type OpenedFolder } from './workspace'
 
@@ -281,6 +283,24 @@ function needWorkspace(): Workspace {
   return workspace
 }
 
+answer('browser:sign-in-sources', () => findSignIns())
+/** Copies the sign-ins of a browser profile into the browser's own cookies. */
+answer('browser:import-sign-ins', async (_event, id: string) => {
+  const { cookies, unreadable } = await readSignIns(String(id))
+  const jar = session.fromPartition(BROWSER_PARTITION).cookies
+  let failed = 0
+  // In groups, so thousands of cookies do not wait on each other one by one.
+  for (let at = 0; at < cookies.length; at += 200) {
+    const results = await Promise.allSettled(cookies.slice(at, at + 200).map((cookie) => jar.set(cookie)))
+    failed += results.filter((r) => r.status === 'rejected').length
+  }
+  await jar.flushStore()
+  return { imported: cookies.length - failed, skipped: failed + unreadable }
+})
+answer('browser:clear', async () => {
+  await session.fromPartition(BROWSER_PARTITION).clearStorageData()
+  return null
+})
 answer('files:new-folder', (_event, parent: string, name: string) => needWorkspace().newFolder(String(parent), String(name)))
 answer('files:new-file', (_event, parent: string, name: string) => needWorkspace().newFile(String(parent), String(name)))
 answer('files:rename', (_event, entry: Entry, name: string) => needWorkspace().rename(entry, String(name)))
@@ -347,6 +367,36 @@ answer('git:publish', async (_event, name: string, isPrivate: boolean) => {
   if (!(await target.status()).head) throw new Error('Commit something first.')
   await target.addRemote(await github.createRepo(name, isPrivate))
   await target.push(await github.access())
+})
+
+/** Chats with Claude Code and the canvas of the open folder, to and from the user's private repository. */
+answer('sync:run', async (event) => {
+  const win = senderWindow(event)
+  const root = workspace?.root
+  if (!root) throw new Error('Open a folder first.')
+  const state = await github.current()
+  if (!state.account) throw new Error('Sign in to GitHub first: Git panel, or File → Open from GitHub.')
+  const clone = path.join(app.getPath('userData'), 'sync')
+  const known = await fs.stat(path.join(clone, '.git')).then(() => true, () => false)
+  if (!known) {
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'question',
+      message: `Keep your Claude Code chats and canvases in ${state.account.login}/${SYNC_REPO}?`,
+      detail:
+        'CanvasCode makes that repository on GitHub if it is not there, private, so only your account can see it. ' +
+        'Each sync copies the chats of the open folder and its canvas there, and brings back what your other computers put there.\n\n' +
+        'Chats can hold the contents of your files and anything you pasted into them, such as keys. A repository that is public is never written to.',
+      buttons: ['Sync', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1,
+    })
+    if (response !== 0) return null
+  }
+  const repo = await github.privateRepo(SYNC_REPO, 'Claude Code chats and canvases, kept by CanvasCode. Keep this private.')
+  if (!repo) throw new Error(`${state.account.login}/${SYNC_REPO} is public, so nothing was sent. Make it private on GitHub, or delete it.`)
+  const access = await github.access()
+  const remote = await runGit(['remote', 'get-url', 'origin'], { cwd: root }).then((out) => out.toString().trim(), () => null)
+  return syncProject({ clone, url: repo.url, access }, root, remote, access.identity ?? { name: repo.login, email: `${repo.login}@users.noreply.github.com` })
 })
 
 answer('github:state', () => github.current())
@@ -622,6 +672,8 @@ function buildMenu(win: BrowserWindow): void {
         { label: 'Terminal', accelerator: 'CmdOrCtrl+T', click: sendAction(win, 'toggle-terminal') },
         { label: 'New Terminal', accelerator: 'CmdOrCtrl+Shift+T', click: sendAction(win, 'new-terminal') },
         { label: 'Web Preview', accelerator: 'CmdOrCtrl+Shift+B', click: sendAction(win, 'toggle-preview') },
+        { label: 'Browser', accelerator: 'CmdOrCtrl+Shift+O', click: sendAction(win, 'toggle-browser') },
+        { label: 'Lock Canvas', accelerator: 'CmdOrCtrl+Shift+K', click: sendAction(win, 'toggle-lock') },
         {
           label: 'Plugins',
           accelerator: 'CmdOrCtrl+Shift+P',

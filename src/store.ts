@@ -34,6 +34,41 @@ function readStoredTheme(): Theme {
   return 'dark'
 }
 
+/** How strongly folders are coloured on the canvas. */
+export type FolderColors = 'off' | 'subtle' | 'full'
+
+/** View choices that stay from one start of the app to the next. */
+export interface Preferences {
+  folderColors: FolderColors
+  /** Colours give way to the code as you zoom in. */
+  fadeFolderColors: boolean
+  /** Softer, less saturated colours. */
+  calmColors: boolean
+  /** File sizes next to the names in the Explorer. */
+  showFileSizes: boolean
+  /** Locking the canvas also lays out what is in view to fill it. */
+  arrangeOnLock: boolean
+}
+
+const PREFERENCES_KEY = 'canvascode:preferences'
+const DEFAULT_PREFERENCES: Preferences = {
+  folderColors: 'subtle', fadeFolderColors: true, calmColors: true, showFileSizes: false, arrangeOnLock: true,
+}
+
+function readPreferences(): Preferences {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PREFERENCES_KEY) ?? '{}') as Partial<Preferences>
+    const merged = { ...DEFAULT_PREFERENCES }
+    for (const key of Object.keys(DEFAULT_PREFERENCES) as Array<keyof Preferences>) {
+      if (typeof saved[key] === typeof DEFAULT_PREFERENCES[key]) (merged as Record<string, unknown>)[key] = saved[key]
+    }
+    if (!['off', 'subtle', 'full'].includes(merged.folderColors)) merged.folderColors = 'subtle'
+    return merged
+  } catch {
+    return { ...DEFAULT_PREFERENCES }
+  }
+}
+
 export interface Stats {
   fps: number
   /** 95th percentile frame interval over the last ~500 ms window, ms. */
@@ -63,6 +98,9 @@ interface AppState {
   showStats: boolean
 
   theme: Theme
+  preferences: Preferences
+  /** The view stays put: the wheel scrolls what is under the pointer, and nothing pans or zooms. */
+  canvasLocked: boolean
 
   /** App shell layout. */
   explorerOpen: boolean
@@ -98,6 +136,8 @@ interface AppState {
   /** For these files; null to go with the others again. */
   setFontSizes: (paths: string[], size: number | null) => void
   toggleStats: () => void
+  setPreference: <K extends keyof Preferences>(key: K, value: Preferences[K]) => void
+  setCanvasLocked: (locked: boolean) => void
   toggleTheme: () => void
   toggleExplorer: () => void
   togglePluginsPanel: () => void
@@ -122,6 +162,8 @@ export const useApp = create<AppState>((set) => ({
   showStats: false,
 
   theme: readStoredTheme(),
+  preferences: readPreferences(),
+  canvasLocked: false,
   explorerOpen: true,
   pluginsOpen: false,
   plugins: storedPlugins(),
@@ -166,6 +208,15 @@ export const useApp = create<AppState>((set) => ({
       return { fontSizes }
     }),
   toggleStats: () => set((s) => ({ showStats: !s.showStats })),
+  setPreference: (key, value) =>
+    set((s) => {
+      const preferences = { ...s.preferences, [key]: value }
+      try {
+        localStorage.setItem(PREFERENCES_KEY, JSON.stringify(preferences))
+      } catch {}
+      return { preferences }
+    }),
+  setCanvasLocked: (canvasLocked) => set({ canvasLocked }),
   toggleTheme: () =>
     set((s) => {
       const theme: Theme = s.theme === 'dark' ? 'light' : 'dark'

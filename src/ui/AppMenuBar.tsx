@@ -5,6 +5,7 @@ import { ClaudeStatus } from '../claude/ClaudeWindow'
 import { useGit } from '../git/git'
 import type { AppAction } from './actions'
 import { WindowControls } from './WindowControls'
+import { ArrangeIcon, BrowserIcon, ClaudeIcon, ExplorerIcon, GitIcon, LockIcon, PluginsIcon, PreviewIcon, TerminalIcon } from './icons'
 
 interface MenuItem {
   /** Where labels may repeat. */
@@ -43,12 +44,13 @@ interface AppMenuBarProps {
   claudeOpen: boolean
   terminalOpen: boolean
   previewOpen: boolean
+  browserOpen: boolean
   gitOpen: boolean
   /** A folder is open, rather than the sample board. */
   folderOpen: boolean
 }
 
-export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, terminalOpen, previewOpen, gitOpen, folderOpen }: AppMenuBarProps) {
+export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, terminalOpen, previewOpen, browserOpen, gitOpen, folderOpen }: AppMenuBarProps) {
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
 
@@ -60,6 +62,7 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
   const claudeOn = useApp((s) => !!s.plugins['claude-code'])
   const terminalOn = useApp((s) => !!s.plugins.terminal)
   const previewOn = useApp((s) => !!s.plugins['web-preview'])
+  const browserOn = useApp((s) => !!s.plugins['web-browser'])
   const ignoreOn = useApp((s) => !!s.plugins['auto-ignore'])
   const commands = usePlugins((s) => s.commands)
   const allowed = usePlugins((s) => s.allowed)
@@ -71,6 +74,8 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
   const ownSizes = useApp((s) => Object.keys(s.fontSizes).length)
   const { setFontSize, setPoolMax, setLiveThreshold, setPreviewThreshold } = useApp.getState()
   const theme = useApp((s) => s.theme)
+  const preferences = useApp((s) => s.preferences)
+  const locked = useApp((s) => s.canvasLocked)
   const unsavedCount = useApp((s) => Object.keys(s.unsaved).length)
 
   useEffect(() => {
@@ -96,6 +101,7 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
       items: [
         { label: 'Open Folder…', shortcut: 'Ctrl+O', action: 'open-folder' },
         { label: 'Open from GitHub…', action: 'open-github' },
+        { label: 'Sync Chats and Canvas with GitHub…', action: 'sync-github', disabled: !folderOpen },
         { separator: true },
         { label: 'New File…', action: 'new-file', disabled: !folderOpen },
         { label: 'New Folder…', action: 'new-folder', disabled: !folderOpen },
@@ -126,6 +132,9 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
         ...(previewOn
           ? [{ label: 'Web Preview', shortcut: 'Ctrl+Shift+B', action: 'toggle-preview' as const, checked: previewOpen }]
           : []),
+        ...(browserOn
+          ? [{ label: 'Browser', shortcut: 'Ctrl+Shift+O', action: 'toggle-browser' as const, checked: browserOpen }]
+          : []),
         {
           label: 'Plugins',
           shortcut: 'Ctrl+Shift+P',
@@ -144,6 +153,17 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
         { label: 'Zoom Out', shortcut: 'Ctrl+-', action: 'zoom-out' },
         { label: 'Fit View', shortcut: 'F', action: 'fit-view' },
         { label: 'Reset Zoom (100%)', shortcut: 'Ctrl+0', action: 'zoom-reset' },
+        { separator: true },
+        { label: 'Lock Canvas', shortcut: 'Ctrl+Shift+K', action: 'toggle-lock', checked: locked },
+        { label: 'Arrange What Is in View', action: 'arrange-view' },
+        { label: 'Arrange When Locking', action: 'pref:arrangeOnLock', checked: preferences.arrangeOnLock },
+        { label: 'File Sizes in Explorer', action: 'pref:showFileSizes', checked: preferences.showFileSizes },
+        { heading: 'Folder colours' },
+        { key: 'colors-off', label: 'Off', action: 'pref:folderColors:off', checked: preferences.folderColors === 'off' },
+        { key: 'colors-subtle', label: 'Subtle', action: 'pref:folderColors:subtle', checked: preferences.folderColors === 'subtle' },
+        { key: 'colors-full', label: 'Full', action: 'pref:folderColors:full', checked: preferences.folderColors === 'full' },
+        { label: 'Fade When Zoomed In', action: 'pref:fadeFolderColors', checked: preferences.fadeFolderColors, disabled: preferences.folderColors === 'off' },
+        { label: 'Calm Colours', action: 'pref:calmColors', checked: preferences.calmColors, disabled: preferences.folderColors === 'off' },
         { heading: 'Font size' },
         {
           slider: {
@@ -308,70 +328,53 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
             {hiddenCount.toLocaleString('en')} hidden <span>Show all</span>
           </button>
         )}
-        <button
-          type="button"
-          className={`menubar__toggle${explorerOpen ? ' is-active' : ''}`}
-          onClick={() => onAction('toggle-explorer')}
-          title="Toggle Explorer (Ctrl+B)"
-        >
-          Explorer
-        </button>
-        <button
-          type="button"
-          className={`menubar__toggle${gitOpen ? ' is-active' : ''}`}
-          onClick={() => onAction('toggle-git')}
-          title="Show or hide Git (Ctrl+Shift+G)"
-        >
-          Git
-          {gitStatus && (
-            <span className="menubar__branch">
-              {gitStatus.branch ?? 'no branch'}
-              {gitStatus.ahead > 0 && ` ↑${gitStatus.ahead}`}
-              {gitStatus.behind > 0 && ` ↓${gitStatus.behind}`}
-            </span>
-          )}
-        </button>
-        {claudeOn && (
-          <button
-            type="button"
-            className={`menubar__toggle${claudeOpen ? ' is-active' : ''}`}
-            onClick={() => onAction('toggle-claude')}
-            title="Show or hide Claude Code (Ctrl+J)"
-          >
-            Claude <ClaudeStatus />
-          </button>
+        <div className="menubar__group" aria-label="Canvas">
+          <Toggle active={locked} onClick={() => onAction('toggle-lock')} icon={<LockIcon open={!locked} />} label={locked ? 'Locked' : 'Lock'}
+            title={locked ? 'Unlock the canvas: things go back to where they were (Ctrl+Shift+K)' : 'Lock the canvas: the wheel scrolls what is under the pointer (Ctrl+Shift+K)'} />
+          {locked && <Toggle onClick={() => onAction('arrange-view')} icon={<ArrangeIcon />} label="Arrange" title="Fill the view with what is in it, closing the gaps" />}
+        </div>
+        <div className="menubar__group" aria-label="Project">
+          <Toggle active={explorerOpen} onClick={() => onAction('toggle-explorer')} icon={<ExplorerIcon />} label="Explorer" title="Show or hide the Explorer (Ctrl+B)" />
+          <Toggle active={gitOpen} onClick={() => onAction('toggle-git')} icon={<GitIcon />} label="Git" title="Show or hide Git (Ctrl+Shift+G)">
+            {gitStatus && (
+              <span className="menubar__branch">
+                {gitStatus.branch ?? 'no branch'}
+                {gitStatus.ahead > 0 && ` ↑${gitStatus.ahead}`}
+                {gitStatus.behind > 0 && ` ↓${gitStatus.behind}`}
+              </span>
+            )}
+          </Toggle>
+        </div>
+        {(claudeOn || terminalOn) && (
+          <div className="menubar__group" aria-label="Run">
+            {claudeOn && (
+              <Toggle active={claudeOpen} onClick={() => onAction('toggle-claude')} icon={<ClaudeIcon />} label="Claude" title="Show or hide Claude Code (Ctrl+J)">
+                <ClaudeStatus />
+              </Toggle>
+            )}
+            {terminalOn && <Toggle active={terminalOpen} onClick={() => onAction('toggle-terminal')} icon={<TerminalIcon />} label="Terminal" title="Show or hide terminals (Ctrl+T)" />}
+          </div>
         )}
-        {terminalOn && (
-          <button
-            type="button"
-            className={`menubar__toggle${terminalOpen ? ' is-active' : ''}`}
-            onClick={() => onAction('toggle-terminal')}
-            title="Show or hide terminals (Ctrl+T)"
-          >
-            Terminal
-          </button>
+        {(previewOn || browserOn) && (
+          <div className="menubar__group" aria-label="Web">
+            {previewOn && <Toggle active={previewOpen} onClick={() => onAction('toggle-preview')} icon={<PreviewIcon />} label="Preview" title="Show or hide the web preview (Ctrl+Shift+B)" />}
+            {browserOn && <Toggle active={browserOpen} onClick={() => onAction('toggle-browser')} icon={<BrowserIcon />} label="Browser" title="Show or hide the browser (Ctrl+Shift+O)" />}
+          </div>
         )}
-        {previewOn && (
-          <button
-            type="button"
-            className={`menubar__toggle${previewOpen ? ' is-active' : ''}`}
-            onClick={() => onAction('toggle-preview')}
-            title="Show or hide the web preview (Ctrl+Shift+B)"
-          >
-            Preview
-          </button>
-        )}
-        <button
-          type="button"
-          className={`menubar__toggle${pluginsOpen ? ' is-active' : ''}`}
-          onClick={() => onAction('toggle-plugins')}
-          title="Toggle Plugins (Ctrl+Shift+P)"
-        >
-          Plugins
-        </button>
+        <Toggle active={pluginsOpen} onClick={() => onAction('toggle-plugins')} icon={<PluginsIcon />} label="Plugins" title="Show or hide Plugins (Ctrl+Shift+P)" />
       </div>
       <WindowControls />
     </div>
+  )
+}
+
+function Toggle({ active = false, onClick, icon, label, title, children }: { active?: boolean; onClick: () => void; icon: React.ReactNode; label: string; title: string; children?: React.ReactNode }) {
+  return (
+    <button type="button" className={`menubar__toggle${active ? ' is-active' : ''}`} onClick={onClick} title={title} aria-pressed={active}>
+      {icon}
+      <span className="menubar__label">{label}</span>
+      {children}
+    </button>
   )
 }
 

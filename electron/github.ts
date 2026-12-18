@@ -214,6 +214,26 @@ export class GitHub {
     return repos
   }
 
+  /**
+   * The account's own repository of this name, made private if it is not there.
+   * Null when it is there but public: nothing private may go into it.
+   */
+  async privateRepo(name: string, description: string): Promise<{ url: string; created: boolean; login: string } | null> {
+    await this.current()
+    const login = this.user?.login
+    if (!login) throw new Error('Sign in to GitHub first.')
+    const found = await this.signedIn<{ private: boolean; clone_url: string }>(`/repos/${login}/${name}`).catch((error: Error) => {
+      if (/not found|404/i.test(error.message)) return null
+      throw error
+    })
+    if (found) return found.private ? { url: found.clone_url, created: false, login } : null
+    const made = await this.signedIn<{ clone_url: string; private: boolean }>('/user/repos', {
+      name, private: true, description, auto_init: false,
+    })
+    if (!made.private) throw new Error('GitHub made the repository public. Nothing was sent.')
+    return { url: made.clone_url, created: true, login }
+  }
+
   /** A new, empty repository. Returns its address. */
   async createRepo(name: string, isPrivate: boolean): Promise<string> {
     const repo = await this.signedIn<{ clone_url: string }>('/user/repos', { name, private: isPrivate })

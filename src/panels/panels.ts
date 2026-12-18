@@ -6,12 +6,13 @@ import { createTerminal, onTerminalEnded, resetTerminals } from '../terminal/ter
 
 export const CLAUDE_PANEL = 'claude'
 export const PREVIEW_PANEL = 'preview'
+export const BROWSER_PANEL = 'browser'
 export const WIDE_DOCK = 660
 
 /** Claude Code, a terminal or the web preview: attached to the screen, or a card on the canvas. */
 export interface Panel {
   id: string
-  kind: 'claude' | 'preview' | 'terminal' | 'plugin'
+  kind: 'claude' | 'preview' | 'browser' | 'terminal' | 'plugin'
   /** Id of the plugin it belongs to, for its window. */
   plugin?: string
   /** For terminals. */
@@ -25,6 +26,8 @@ export interface Panel {
   /** Where it is on the canvas; only its size counts until it is `placed`. */
   rect: Rect
   placed?: boolean
+  /** Stays in the page once opened, also while closed: for the browser, whose music should go on. */
+  kept?: boolean
 }
 
 /** Height of the windows on the screen, shared by all kinds of them. */
@@ -41,8 +44,14 @@ const PREVIEW: Panel = {
   rect: { x: 0, y: 0, width: 1024, height: 720 },
 }
 
+const BROWSER: Panel = {
+  id: BROWSER_PANEL, kind: 'browser', title: 'Browser', accent: '#5b8def', open: false, onCanvas: false, z: 0,
+  placement: { x: 24, y: 24, fromRight: true, fromBottom: false, width: 860, height: 640, dock: 'right' },
+  rect: { x: 0, y: 0, width: 1100, height: 760 },
+}
+
 export const usePanels = create<{ panels: readonly Panel[]; /** On the canvas, the one that takes input. */ active: string | null }>(
-  () => ({ panels: [CLAUDE, PREVIEW], active: null }),
+  () => ({ panels: [CLAUDE, PREVIEW, BROWSER], active: null }),
 )
 
 export const getPanel = (id: string) => usePanels.getState().panels.find((p) => p.id === id)

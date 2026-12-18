@@ -20,6 +20,11 @@ export type AppAction =
   | 'toggle-terminal'
   | 'new-terminal'
   | 'toggle-preview'
+  | 'toggle-browser'
+  | 'toggle-lock'
+  | 'sync-github'
+  | 'arrange-view'
+  | `pref:${string}`
   | 'reload'
   | 'toggle-git'
   | 'open-github'
