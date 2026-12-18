@@ -106,3 +106,23 @@ export function dropTerminals(): void {
 }
 
 export const canvasPanels = () => usePanels.getState().panels.filter((p) => p.open && p.onCanvas)
+
+/** Windows on the canvas picked along with cards, to move together. */
+export const usePicked = create<{ ids: ReadonlySet<string> }>(() => ({ ids: new Set() }))
+export const setPicked = (ids: Iterable<string>) => {
+  const next = new Set(ids)
+  const { ids: now } = usePicked.getState()
+  if (next.size === now.size && [...next].every((id) => now.has(id))) return
+  usePicked.setState({ ids: next })
+}
+export function togglePicked(id: string): void {
+  const next = new Set(usePicked.getState().ids)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  usePicked.setState({ ids: next })
+}
+
+/** Moving picked windows and selected cards as one, set up by the app. */
+export const groupMove: {
+  current: { start: () => void; move: (dx: number, dy: number) => void; end: () => void } | null
+} = { current: null }

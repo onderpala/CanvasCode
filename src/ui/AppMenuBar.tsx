@@ -209,6 +209,7 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
       label: 'Canvas',
       items: [
         { label: 'Attach Selected File', shortcut: 'A', action: 'attach-selected', disabled: selectedCount !== 1 },
+        { label: 'Select Everything in View', shortcut: 'Ctrl+Shift+A', action: 'select-in-view', disabled: !folderOpen },
         { label: 'Hide Selected Files', shortcut: 'H', action: 'hide-selected', disabled: selectedCount === 0 },
         { label: 'Show All Hidden Files', shortcut: 'Shift+H', action: 'show-hidden', disabled: hiddenCount === 0 },
         { label: 'Hide and Show Folders…', shortcut: 'Ctrl+Shift+H', action: 'hidden-menu', disabled: !folderOpen },
@@ -323,6 +324,7 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
           <button
             type="button"
             className="menubar__toggle menubar__hidden"
+            data-menu="hidden"
             onClick={() => onAction('hidden-menu')}
             title="See what is hidden, and hide or show folders and files"
             aria-haspopup="dialog"
@@ -331,11 +333,11 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
           </button>
         )}
         <div className="menubar__group" aria-label="Canvas">
-          <Toggle active={locked} onClick={() => onAction('toggle-lock')} icon={<LockIcon open={!locked} />} label={locked ? 'Locked' : 'Lock'}
+          <Toggle active={locked} onClick={() => onAction('toggle-lock')} icon={<LockIcon open={!locked} />} label={locked ? 'Locked' : 'Lock'} menu="lock"
             title={locked ? 'Unlock the canvas: things go back to where they were (Ctrl+Shift+K)' : 'Lock the canvas: the wheel scrolls what is under the pointer (Ctrl+Shift+K)'} />
-          {locked && <Toggle onClick={() => onAction('arrange-view')} icon={<ArrangeIcon />} label="Arrange" title="Fill the view with what is in it, closing the gaps" />}
+          {locked && <Toggle onClick={() => onAction('arrange-view')} icon={<ArrangeIcon />} label="Arrange" menu="lock" title="Fill the view with what is in it, closing the gaps" />}
           {(locked || views.length > 0) && folderOpen && (
-            <button type="button" className="menubar__toggle menubar__views" onClick={() => onAction('views-menu')} aria-haspopup="dialog"
+            <button type="button" className="menubar__toggle menubar__views" data-menu="lock" onClick={() => onAction('views-menu')} aria-haspopup="dialog"
               title="Saved views: save this one, or go to one (Alt+1 to Alt+9)">
               <ViewsIcon />
               <span className="menubar__label">Views{views.length > 0 ? ` ${views.length}` : ''}</span>
@@ -344,8 +346,8 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
           )}
         </div>
         <div className="menubar__group" aria-label="Project">
-          <Toggle active={explorerOpen} onClick={() => onAction('toggle-explorer')} icon={<ExplorerIcon />} label="Explorer" title="Show or hide the Explorer (Ctrl+B)" />
-          <Toggle active={gitOpen} onClick={() => onAction('toggle-git')} icon={<GitIcon />} label="Git" title="Show or hide Git (Ctrl+Shift+G)">
+          <Toggle active={explorerOpen} onClick={() => onAction('toggle-explorer')} icon={<ExplorerIcon />} label="Explorer" menu="explorer" title="Show or hide the Explorer (Ctrl+B)" />
+          <Toggle active={gitOpen} onClick={() => onAction('toggle-git')} icon={<GitIcon />} label="Git" menu="git" title="Show or hide Git (Ctrl+Shift+G)">
             {gitStatus && (
               <span className="menubar__branch">
                 {gitStatus.branch ?? 'no branch'}
@@ -358,24 +360,24 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
         {(claudeOn || terminalOn) && (
           <div className="menubar__group" aria-label="Run">
             {claudeOn && (
-              <Toggle active={claudeOpen} onClick={() => onAction('toggle-claude')} icon={<ClaudeIcon />} label="Claude" title="Show or hide Claude Code (Ctrl+J)">
+              <Toggle active={claudeOpen} onClick={() => onAction('toggle-claude')} icon={<ClaudeIcon />} label="Claude" menu="claude" title="Show or hide Claude Code (Ctrl+J)">
                 <ClaudeStatus />
               </Toggle>
             )}
-            {terminalOn && <Toggle active={terminalOpen} onClick={() => onAction('toggle-terminal')} icon={<TerminalIcon />} label="Terminal" title="Show or hide terminals (Ctrl+T)" />}
+            {terminalOn && <Toggle active={terminalOpen} onClick={() => onAction('toggle-terminal')} icon={<TerminalIcon />} label="Terminal" menu="terminal" title="Show or hide terminals (Ctrl+T)" />}
           </div>
         )}
-        {previewOn && <Toggle active={previewOpen} onClick={() => onAction('toggle-preview')} icon={<BrowserIcon />} label="Web" title="Show or hide the web window: your dev server and other sites (Ctrl+Shift+B)" />}
-        <Toggle active={pluginsOpen} onClick={() => onAction('toggle-plugins')} icon={<PluginsIcon />} label="Plugins" title="Show or hide Plugins (Ctrl+Shift+P)" />
+        {previewOn && <Toggle active={previewOpen} onClick={() => onAction('toggle-preview')} icon={<BrowserIcon />} label="Web" menu="preview" title="Show or hide the web window: your dev server and other sites (Ctrl+Shift+B)" />}
+        <Toggle active={pluginsOpen} onClick={() => onAction('toggle-plugins')} icon={<PluginsIcon />} label="Plugins" menu="plugins" title="Show or hide Plugins (Ctrl+Shift+P)" />
       </div>
       <WindowControls />
     </div>
   )
 }
 
-function Toggle({ active = false, onClick, icon, label, title, children }: { active?: boolean; onClick: () => void; icon: React.ReactNode; label: string; title: string; children?: React.ReactNode }) {
+function Toggle({ active = false, onClick, icon, label, title, children, menu }: { active?: boolean; onClick: () => void; icon: React.ReactNode; label: string; title: string; children?: React.ReactNode; menu?: string }) {
   return (
-    <button type="button" className={`menubar__toggle${active ? ' is-active' : ''}`} onClick={onClick} title={title} aria-pressed={active}>
+    <button type="button" className={`menubar__toggle${active ? ' is-active' : ''}`} onClick={onClick} title={title} aria-pressed={active} data-menu={menu}>
       {icon}
       <span className="menubar__label">{label}</span>
       {children}

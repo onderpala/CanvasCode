@@ -8,7 +8,7 @@ import type { Panel } from '../panels/panels'
 import { runCommand } from '../plugins/host'
 import { commandsFor } from '../plugins/plugins'
 import { activeTab } from '../browser/browser'
-import { openWebDevTools, type PageClick } from '../browser/WebWindow'
+import { inspectInPane, openSignIns, openWebDevTools, type PageClick } from '../browser/WebWindow'
 import { terminalView } from '../terminal/terminals'
 import { isOnDisk, saveFile } from '../workspace'
 import type { Target } from '../canvas/visibility'
@@ -236,6 +236,10 @@ export const reviewMenu = (side: Side | null, ops: BoardOps, id: string): Contex
 export interface PanelOps extends BoardOps {
   toCanvas: (id: string) => void
   toScreen: (id: string) => void
+  /** Move a window on the canvas into the view. */
+  bringHere: (id: string) => void
+  /** Show a window: on the canvas, the view goes to it. */
+  goTo: (id: string) => void
   close: (id: string) => void
 }
 
@@ -251,15 +255,19 @@ export function panelMenu(panel: Panel, ops: PanelOps): ContextMenuGroups {
           item('Paste', () => void terminal.paste(), { shortcut: 'Ctrl+V' }),
         ]
       : [],
-    kind === 'preview' && url
+    kind === 'preview'
       ? [
-          item('Open in Browser', () => window.canvas?.openOutside(url)),
-          item('Copy Address', () => copyText(url)),
-          item('Open DevTools', openWebDevTools),
+          ...(url ? [item('Open in Your Browser', () => window.canvas?.openOutside(url)), item('Copy Address', () => copyText(url))] : []),
+          item('DevTools', () => openWebDevTools(), { disabled: !url }),
+          item('Sign-ins from Another Browser…', openSignIns),
         ]
       : [],
     panel.onCanvas
-      ? [item('Attach to Screen', () => ops.toScreen(id))]
+      ? [
+          item('Bring Into View', () => ops.bringHere(id)),
+          ...(useApp.getState().canvasLocked ? [] : [item('Go to It', () => ops.goTo(id))]),
+          item('Attach to Screen', () => ops.toScreen(id)),
+        ]
       : [item('Move to Canvas', () => ops.toCanvas(id)), ...dockItems(panel.placement.dock, ops, id)],
     [
       ...(kind === 'terminal' ? [item('New Terminal', () => ops.run('new-terminal'), { shortcut: 'Ctrl+Shift+T' })] : []),
@@ -285,7 +293,7 @@ export function pageMenu({ view, params }: PageClick): ContextMenuGroups {
       item('Forward', () => view.goForward(), { disabled: !view.canGoForward() }),
       item('Reload', () => view.reload(), { shortcut: 'Ctrl+R' }),
     ],
-    [item('Inspect Here in DevTools', () => view.inspectElement(x, y))],
+    [item('Inspect Here in DevTools', () => inspectInPane(view, x, y))],
   ]
 }
 

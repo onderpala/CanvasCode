@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, protocol, net, session, shell, Menu } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, protocol, net, session, shell, Menu, webContents } from 'electron'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -9,6 +9,7 @@ import { GitHub } from './github'
 import { Plugins } from './plugins'
 import { BROWSER_PARTITION, guardPreview } from './preview'
 import { findSignIns, readSignIns } from './signins'
+import { devtoolsAddress, inspectAt } from './devtools'
 import { applySync, backupFolder, planSync, SYNC_REPO } from './sync'
 import { homeFolder, ShellSession } from './shell'
 import { MAX_FILES, Workspace, type Entry, type LoadedFile, type OpenedFolder } from './workspace'
@@ -296,6 +297,23 @@ answer('browser:import-sign-ins', async (_event, id: string) => {
   }
   await jar.flushStore()
   return { imported: cookies.length - failed, skipped: failed + unreadable }
+})
+/** DevTools of a page in the web window, drawn inside another, empty, page of it. */
+answer('browser:devtools', async (event, pageId: number, hostId: number | null) => {
+  const page = webContents.fromId(Number(pageId))
+  const own = (contents: Electron.WebContents | undefined) => contents?.getType() === 'webview' && contents.hostWebContents === event.sender
+  if (!page || !own(page)) throw new Error('No such page.')
+  if (hostId === null) return null
+  const host = webContents.fromId(Number(hostId))
+  if (!host || !own(host) || host === page) throw new Error('No such place for DevTools.')
+  await host.loadURL(await devtoolsAddress(page))
+  return null
+})
+answer('browser:inspect', async (event, pageId: number, x: number, y: number) => {
+  const page = webContents.fromId(Number(pageId))
+  if (!page || page.getType() !== 'webview' || page.hostWebContents !== event.sender) throw new Error('No such page.')
+  await inspectAt(page, Number(x), Number(y))
+  return null
 })
 answer('browser:clear', async () => {
   await session.fromPartition(BROWSER_PARTITION).clearStorageData()
@@ -717,6 +735,7 @@ function buildMenu(win: BrowserWindow): void {
     {
       label: 'Canvas',
       submenu: [
+        { label: 'Select Everything in View', accelerator: 'CmdOrCtrl+Shift+A', click: sendAction(win, 'select-in-view') },
         { label: 'Hide Selected Files', click: sendAction(win, 'hide-selected') },
         { label: 'Show All Hidden Files', click: sendAction(win, 'show-hidden') },
         { label: 'Hide and Show Folders…', accelerator: 'CmdOrCtrl+Shift+H', click: sendAction(win, 'hidden-menu') },

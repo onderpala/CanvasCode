@@ -37,6 +37,8 @@ export interface SavedView {
   /** x, y, width and height, by file. */
   cards: Record<string, [number, number, number, number]>
   panels: Record<string, Rect>
+  /** Width over height of the view it was saved in: on another screen it is arranged again. */
+  aspect?: number
 }
 
 export const MOST_VIEWS = 9
@@ -130,6 +132,7 @@ function readView(value: unknown): SavedView | null {
   const { x, y, zoom } = value.view
   if (!isPlace(x) || !isPlace(y) || !within(zoom, 0.01, 4)) return null
   const saved: SavedView = { name: value.name.slice(0, 60), view: { x: x as number, y: y as number, zoom: zoom as number }, cards: {}, panels: {} }
+  if (within(value.aspect, 0.1, 10)) saved.aspect = value.aspect as number
   Object.setPrototypeOf(saved.cards, null)
   Object.setPrototypeOf(saved.panels, null)
   for (const [path, card] of entries(value.cards)) {

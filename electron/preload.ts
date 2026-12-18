@@ -36,6 +36,8 @@ contextBridge.exposeInMainWorld('canvas', {
     signInSources: () => ipcRenderer.invoke('browser:sign-in-sources'),
     importSignIns: (id: string) => ipcRenderer.invoke('browser:import-sign-ins', id),
     clear: () => ipcRenderer.invoke('browser:clear'),
+    devtools: (pageId: number, hostId: number | null) => ipcRenderer.invoke('browser:devtools', pageId, hostId),
+    inspect: (pageId: number, x: number, y: number) => ipcRenderer.invoke('browser:inspect', pageId, x, y),
     onOpen: listen('browser:open'),
   },
   files: {

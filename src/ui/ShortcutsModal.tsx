@@ -21,6 +21,8 @@ const SHORTCUTS: Array<[string, string]> = [
   ['F2 / Delete', 'In the Explorer: rename the current row, or move it to the trash'],
   ['Shift + H', 'Show all hidden files'],
   ['Ctrl/Cmd + Shift + H', 'Hide and show folders and files, many at once'],
+  ['Shift + drag', 'Draw a box around cards and windows to move them together (a plain drag while locked)'],
+  ['Ctrl/Cmd + Shift + A', 'Pick everything in view'],
   ['Alt + 1 … 9', 'Go to a saved view (unlocking puts everything back)'],
   ['Right-click', 'Menu for a file, folder, editor or panel'],
   ['Space + drag, or middle button', 'Move the canvas, also over files'],

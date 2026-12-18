@@ -86,7 +86,7 @@ import { CanvasPanels, type PanelView } from './panels/CanvasPanels'
 import { around, besideBoard, settle as settlePanelsBeside } from './panels/geometry'
 import {
   activatePanel, addTerminal, canvasPanels, CLAUDE_PANEL, dropTerminals, front, getPanel, needPluginPanel, pluginPanel, PREVIEW_PANEL, raisePanel,
-  removePanel, updatePanel, usePanels, WIDE_DOCK, type Panel,
+  removePanel, updatePanel, usePanels, WIDE_DOCK, type Panel, groupMove, setPicked, usePicked,
 } from './panels/panels'
 import { describePicked } from './preview/picker'
 import { openInPreview, usePreview } from './preview/preview'
@@ -1130,13 +1130,18 @@ export default function App() {
     if (!where) return
     if (index === undefined && views.length >= MOST_VIEWS) return notify(`There are ${MOST_VIEWS} saved views already. Delete one, or save over one.`)
     const paths = new Map(nodesRef.current.map((n) => [n.id, pathInside(toRef(n))]))
-    const saved: SavedView = { name: index === undefined ? freshName(views) : views[index].name, view: where, cards: {}, panels: {} }
+    const clear = clearView()
+    const saved: SavedView = {
+      name: index === undefined ? freshName(views) : views[index].name, view: where, cards: {}, panels: {},
+      aspect: Math.round((clear.width / clear.height) * 1000) / 1000,
+    }
     for (const item of inViewNow()) {
       const at = item.id.indexOf(':')
       const [kind, id] = [item.id.slice(0, at), item.id.slice(at + 1)]
       const rect: [number, number, number, number] = [tidyNumber(item.x), tidyNumber(item.y), Math.round(item.width), Math.round(item.height)]
       if (kind === 'card' && paths.has(id)) saved.cards[paths.get(id)!] = rect
-      if (kind === 'panel' && SAVED_PANEL.test(id)) saved.panels[id] = { x: rect[0], y: rect[1], width: rect[2], height: rect[3] }
+      // Terminals too: one that is still there when the view is shown goes back to its place.
+      if (kind === 'panel') saved.panels[id] = { x: rect[0], y: rect[1], width: rect[2], height: rect[3] }
     }
     if (Object.keys(saved.cards).length + Object.keys(saved.panels).length === 0) return notify('Nothing is in view to save.')
     setViews(index === undefined ? [...views, saved] : views.map((v, i) => (i === index ? saved : v)))
@@ -1164,6 +1169,40 @@ export default function App() {
       const id = byPath.get(path)
       if (id) cards.set(id, { x, y, width, height })
     }
+    const panelRects = new Map(Object.entries(saved.panels).filter(([id]) => getPanel(id)))
+    // Another screen, or docked windows taking room: arranged again in the same rows, to fill this view.
+    const clear = clearView()
+    const aspect = clear.width / clear.height
+    const items = [...[...cards].map(([id, r]) => ({ id: `card:${id}`, ...r })), ...[...panelRects].map(([id, r]) => ({ id: `panel:${id}`, ...r }))]
+    if (items.length === 0) return store.notify('Nothing of this view is here any more.')
+    // Something of it gone, such as a terminal that was closed: arranged again too, so no hole is left.
+    const gone = Object.keys(saved.cards).length + Object.keys(saved.panels).length - items.length
+    const again = gone > 0 || (saved.aspect && Math.abs(Math.log(aspect / saved.aspect)) > 0.08) ? arrange(items, aspect) : null
+    if (again) {
+      for (const [key, r] of again.rects) {
+        if (key.startsWith('card:')) cards.set(key.slice(5), r)
+        else panelRects.set(key.slice(6), r)
+      }
+    }
+    const placed = [...cards.values(), ...panelRects.values()]
+    const box = again?.frame ?? {
+      x: Math.min(...placed.map((r) => r.x)), y: Math.min(...placed.map((r) => r.y)),
+      width: Math.max(...placed.map((r) => r.x + r.width)) - Math.min(...placed.map((r) => r.x)),
+      height: Math.max(...placed.map((r) => r.y + r.height)) - Math.min(...placed.map((r) => r.y)),
+    }
+    // On a smaller or larger screen, text stays as large as when it was saved:
+    // the cards and windows take the size of this screen instead.
+    const scale = Math.max(0.4, Math.min(2, Math.min(clear.width / box.width, clear.height / box.height) / saved.view.zoom))
+    if (Math.abs(Math.log(scale)) > 0.05) {
+      const resize = (r: Rect): Rect => ({
+        x: box.x + (r.x - box.x) * scale, y: box.y + (r.y - box.y) * scale,
+        width: Math.max(120, r.width * scale), height: Math.max(80, r.height * scale),
+      })
+      for (const [id, r] of cards) cards.set(id, resize(r))
+      for (const [id, r] of panelRects) panelRects.set(id, resize(r))
+      box.width *= scale
+      box.height *= scale
+    }
     // Shown again if it was hidden since: it is part of the view.
     const shown = nodesRef.current.filter((n) => cards.has(n.id) && offRef.current.has(n.id) && !attachedRef.current.some((a) => a.id === n.id))
     if (shown.length > 0) setHidden(shown.map((n): Target => ({ kind: 'file', file: toRef(n) })), false)
@@ -1178,16 +1217,101 @@ export default function App() {
     })
     setNodes(nodesRef.current)
     for (const panel of usePanels.getState().panels) {
-      const rect = saved.panels[panel.id]
+      const rect = panelRects.get(panel.id)
       if (rect) {
         if (!lock.panels.has(panel.id)) lock.panels.set(panel.id, panel.rect)
         updatePanel(panel.id, panel.onCanvas && panel.open ? { rect } : { rect, open: true, onCanvas: true, placed: true })
       } else if (lock.panels.has(panel.id)) updatePanel(panel.id, { rect: lock.panels.get(panel.id)! })
     }
-    centreOn(inst, saved.view.x, saved.view.y, saved.view.zoom, 300, true)
+    // Fitted to this view, whatever the size of the screen it was saved on.
+    const zoom = Math.min(MAX_ZOOM, (clear.width / box.width) * 0.98, (clear.height / box.height) * 0.98)
+    centreOn(inst, box.x + box.width / 2, box.y + box.height / 2, zoom, 300, true)
     const missing = Object.keys(saved.cards).length - cards.size
     if (missing > 0) store.notify(`${missing} file${missing === 1 ? ' of this view is' : 's of this view are'} not in the folder any more.`)
+    else if (gone > 0) store.notify(`${gone} window${gone === 1 ? '' : 's'} of this view ${gone === 1 ? 'is' : 'are'} not open; the rest was arranged to fill the view.`)
   }, [setNodes, setHidden])
+
+  // --- Many things at once -----------------------------------------------------
+  /** Where a box around things to pick began. */
+  const boxStartRef = useRef<{ x: number; y: number; add: boolean } | null>(null)
+  const onBoxStart = useCallback((e: React.MouseEvent) => {
+    boxStartRef.current = { x: e.clientX, y: e.clientY, add: e.ctrlKey || e.metaKey }
+  }, [])
+  const onBoxEnd = useCallback((e: React.MouseEvent) => {
+    const start = boxStartRef.current
+    const inst = flowRef.current
+    boxStartRef.current = null
+    if (!start || !inst) return
+    const a = inst.screenToFlowPosition({ x: start.x, y: start.y }, { snapToGrid: false })
+    const b = inst.screenToFlowPosition({ x: e.clientX, y: e.clientY }, { snapToGrid: false })
+    const box = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) }
+    const inside = canvasPanels().filter((p) => shareInside(p.rect, box) > 0.5).map((p) => p.id)
+    setPicked(start.add ? [...usePicked.getState().ids, ...inside] : inside)
+  }, [])
+
+  /** Picked windows go along when selected cards are dragged. */
+  const cardDragRef = useRef<{ x: number; y: number; panels: Map<string, Rect> } | null>(null)
+  const onCardDragStart = useCallback((_e: unknown, node: FileNodeType) => {
+    const { ids } = usePicked.getState()
+    cardDragRef.current = node.selected && ids.size > 0
+      ? { x: node.position.x, y: node.position.y, panels: new Map(canvasPanels().filter((p) => ids.has(p.id)).map((p) => [p.id, p.rect])) }
+      : null
+  }, [])
+  const onCardDrag = useCallback((_e: unknown, node: FileNodeType) => {
+    const start = cardDragRef.current
+    if (!start) return
+    const dx = node.position.x - start.x
+    const dy = node.position.y - start.y
+    for (const [id, r] of start.panels) updatePanel(id, { rect: { ...r, x: Math.round(r.x + dx), y: Math.round(r.y + dy) } })
+  }, [])
+  const onCardDragStop = useCallback(() => {
+    cardDragRef.current = null
+  }, [])
+
+  // And the cards go along when a picked window is dragged by its title bar.
+  useEffect(() => {
+    let start: { nodes: Map<string, { x: number; y: number }>; panels: Map<string, Rect> } | null = null
+    groupMove.current = {
+      start: () => {
+        const { ids } = usePicked.getState()
+        start = {
+          nodes: new Map(nodesRef.current.filter((n) => n.selected).map((n) => [n.id, { ...n.position }])),
+          panels: new Map(canvasPanels().filter((p) => ids.has(p.id)).map((p) => [p.id, p.rect])),
+        }
+      },
+      move: (dx, dy) => {
+        const from = start
+        if (!from) return
+        if (from.nodes.size > 0) {
+          setNodes((nds) => nds.map((n) => {
+            const p = from.nodes.get(n.id)
+            return p ? { ...n, position: { x: p.x + dx, y: p.y + dy } } : n
+          }))
+        }
+        for (const [id, r] of from.panels) updatePanel(id, { rect: { ...r, x: Math.round(r.x + dx), y: Math.round(r.y + dy) } })
+      },
+      end: () => {
+        start = null
+      },
+    }
+    return () => {
+      groupMove.current = null
+    }
+  }, [setNodes])
+
+  /** Every card and window mostly in view, picked to move together. */
+  const selectInView = useCallback(() => {
+    const ids = new Set<string>()
+    const panels: string[] = []
+    for (const item of inViewNow()) {
+      const at = item.id.indexOf(':')
+      if (item.id.startsWith('card:')) ids.add(item.id.slice(at + 1))
+      else panels.push(item.id.slice(at + 1))
+    }
+    setNodes((nds) => nds.map((n) => (!!n.selected === ids.has(n.id) ? n : { ...n, selected: ids.has(n.id) })))
+    setPicked(panels)
+    useApp.getState().notify(`${ids.size + panels.length} picked. Drag one of them to move them all.`)
+  }, [inViewNow, setNodes])
 
   const setLocked = useCallback((locked: boolean) => {
     const inst = flowRef.current
@@ -1239,12 +1363,32 @@ export default function App() {
   }, [rightWide])
 
   /** Put a panel in front of the user, wherever it is. */
+  /** A window on the canvas, moved to the middle of the view; no larger than the view. */
+  const bringHere = useCallback((id: string) => {
+    const panel = getPanel(id)
+    const inst = flowRef.current
+    if (!panel || !inst) return
+    const view = clearView()
+    const zoom = inst.getViewport().zoom
+    const centre = inst.screenToFlowPosition({ x: view.x + view.width / 2, y: view.y + view.height / 2 }, { snapToGrid: false })
+    const width = Math.round(Math.min(panel.rect.width, (view.width * 0.9) / zoom))
+    const height = Math.round(Math.min(panel.rect.height, (view.height * 0.9) / zoom))
+    updatePanel(id, { open: true, rect: { x: Math.round(centre.x - width / 2), y: Math.round(centre.y - height / 2), width, height } })
+    raisePanel(id)
+  }, [])
+
   const showPanel = useCallback((id: string) => {
     updatePanel(id, { open: true, ...(id === PREVIEW_PANEL ? { kept: true } : {}) })
     const panel = getPanel(id)
     const inst = flowRef.current
     if (!panel) return
     if (panel.onCanvas && inst) {
+      // Locked, the view stays: the window comes to it instead.
+      if (useApp.getState().canvasLocked) {
+        bringHere(id)
+        activatePanel(id)
+        return
+      }
       const view = clearView()
       const { x, y, width, height } = panel.rect
       const zoom = Math.min(1, (view.width / width) * 0.9, (view.height / height) * 0.9)
@@ -1259,7 +1403,7 @@ export default function App() {
       if (panel.kind === 'claude') claudeTerminal().focus()
       else if (panel.kind === 'terminal') terminalView(panel.number!)?.focus()
     })
-  }, [])
+  }, [bringHere])
 
   const closePanel = useCallback(async (id: string) => {
     const panel = getPanel(id)
@@ -1819,6 +1963,9 @@ export default function App() {
         case 'toggle-lock':
           setLocked(!store.canvasLocked)
           break
+        case 'select-in-view':
+          selectInView()
+          break
         case 'save-view':
           saveView()
           break
@@ -1894,7 +2041,46 @@ export default function App() {
         remove: (entries) => void removeEntries(entries),
       },
   })
-  const panelOps = () => ({ ...boardOps(), toCanvas, toScreen, close: (id: string) => void closePanel(id) })
+  const panelOps = () => ({ ...boardOps(), toCanvas, toScreen, bringHere, goTo: showPanel, close: (id: string) => void closePanel(id) })
+
+  /** For a button in the toolbar: what it shows, and what can be done with it. */
+  const toolbarMenu = (which: string): ContextMenuState['groups'] => {
+    const ops = panelOps()
+    const store = useApp.getState()
+    if (which === 'claude' || which === 'preview') {
+      const panel = getPanel(which === 'claude' ? CLAUDE_PANEL : PREVIEW_PANEL)
+      return panel ? panelMenu(panel, ops) : panelsMenu(runAction)
+    }
+    if (which === 'terminal') {
+      const terminals = usePanels.getState().panels.filter((p) => p.kind === 'terminal')
+      const one = (p: Panel) => [
+        { label: `${p.title}: Show`, run: () => ops.goTo(p.id) },
+        ...(p.onCanvas ? [{ label: `${p.title}: Bring Into View`, run: () => ops.bringHere(p.id) }, { label: `${p.title}: Attach to Screen`, run: () => ops.toScreen(p.id) }]
+          : [{ label: `${p.title}: Move to Canvas`, run: () => ops.toCanvas(p.id) }]),
+        { label: `${p.title}: Close`, run: () => ops.close(p.id) },
+      ]
+      return [...terminals.map(one), [{ label: 'New Terminal', run: () => runAction('new-terminal'), shortcut: 'Ctrl+Shift+T' }]]
+    }
+    if (which === 'lock') {
+      const { views } = useViews.getState()
+      return [
+        [
+          { label: store.canvasLocked ? 'Unlock Canvas' : 'Lock Canvas', run: () => runAction('toggle-lock'), shortcut: 'Ctrl+Shift+K' },
+          { label: 'Arrange What Is in View', run: () => runAction('arrange-view') },
+          { label: 'Arrange When Locking', run: () => runAction('pref:arrangeOnLock'), checked: store.preferences.arrangeOnLock },
+        ],
+        [{ label: 'Save This View', run: () => runAction('save-view') }, { label: 'Saved Views…', run: () => runAction('views-menu') }],
+        views.map((view, index) => ({ label: view.name, run: () => runAction(`view:${index + 1}`), shortcut: `Alt+${index + 1}` })),
+      ]
+    }
+    if (which === 'hidden') {
+      return [[
+        { label: 'Hide and Show Folders…', run: () => runAction('hidden-menu'), shortcut: 'Ctrl+Shift+H' },
+        { label: 'Show All Hidden Files', run: () => runAction('show-hidden'), shortcut: 'Shift+H' },
+      ]]
+    }
+    return panelsMenu(runAction)
+  }
 
   const onContextMenu = (e: MouseEvent<HTMLElement>) => {
     e.preventDefault()
@@ -1923,6 +2109,8 @@ export default function App() {
     if (target.closest(`.screen-window[data-window="${REVIEW_WINDOW}"]`)) {
       return open(reviewMenu(review.placement?.dock ?? null, ops, REVIEW_WINDOW))
     }
+    const toolbar = target.closest<HTMLElement>('.menubar [data-menu]')?.dataset.menu
+    if (toolbar) return open(toolbarMenu(toolbar))
     const editor = target.closest('.monaco-editor')
     if (!editor && target.closest('textarea, input:not([type="range"])')) return open([textMenu()])
     if (target.closest('.explorer__list')) return open(boardMenu(ops))
@@ -2191,6 +2379,15 @@ export default function App() {
               deleteKeyCode={null}
               maxZoom={MAX_ZOOM}
               onMoveEnd={keepSoon}
+              // Shift and drag draws a box around what to pick; locked, a plain drag does.
+              selectionOnDrag={canvasLocked}
+              onSelectionStart={onBoxStart}
+              onSelectionEnd={onBoxEnd}
+              onPaneClick={() => setPicked([])}
+              onNodeClick={(e) => !(e.ctrlKey || e.metaKey || e.shiftKey) && setPicked([])}
+              onNodeDragStart={onCardDragStart}
+              onNodeDrag={onCardDrag}
+              onNodeDragStop={onCardDragStop}
               // Locked: the view stays, and the wheel goes to what is under the pointer.
               panOnDrag={!canvasLocked}
               zoomOnScroll={!canvasLocked}

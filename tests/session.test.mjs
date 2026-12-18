@@ -61,10 +61,11 @@ test('text size goes from half to four times the ordinary one', () => {
 })
 
 test('saved views keep only what makes sense, nine at most', () => {
-  const good = { name: 'x'.repeat(80), view: { x: 0, y: 0, zoom: 1 }, cards: { 'a.ts': [0, 0, 400, 300], 'b.ts': [0, 0, 5, 5] }, panels: { p: { x: 0, y: 0 } } }
+  const good = { name: 'x'.repeat(80), aspect: 1.6, view: { x: 0, y: 0, zoom: 1 }, cards: { 'a.ts': [0, 0, 400, 300], 'b.ts': [0, 0, 5, 5] }, panels: { p: { x: 0, y: 0 } } }
   const read = readSession(JSON.stringify({ version: 1, views: [good, { name: 'empty', view: good.view, cards: {} }, { name: 'no view', cards: good.cards }, ...Array(12).fill(good)] }))
   assert.equal(read.views.length, 9)
   assert.equal(read.views[0].name.length, 60)
+  assert.equal(read.views[0].aspect, 1.6)
   assert.deepEqual(JSON.parse(JSON.stringify(read.views[0].cards)), { 'a.ts': [0, 0, 400, 300] })
   assert.deepEqual(JSON.parse(JSON.stringify(readSession('{"version":1}').views)), [])
 })

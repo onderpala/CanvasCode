@@ -4,7 +4,7 @@ import type { Rect } from '../canvas/folders'
 import { CloseIcon, HANDLES, PinIcon } from '../screen/ScreenLayer'
 import { stretch } from './geometry'
 import { useApp } from '../store'
-import { activatePanel, updatePanel, usePanels, type Panel } from './panels'
+import { activatePanel, groupMove, togglePicked, updatePanel, usePanels, usePicked, type Panel } from './panels'
 
 export interface PanelView {
   status?: ReactNode
@@ -51,10 +51,11 @@ const MARGIN = 0.25
 function CanvasPanel({ panel, status, content, onAttach, onClose }: PanelView & Omit<CanvasPanelsProps, 'view' | 'isOn'> & { panel: Panel }) {
   const { id, title, accent } = panel
   const active = usePanels((s) => s.active === id)
+  const picked = usePicked((s) => s.ids.has(id))
   const locked = useApp((s) => s.canvasLocked)
   const storeApi = useStoreApi()
   const ref = useRef<HTMLElement | null>(null)
-  const gesture = useRef<{ kind: string; x: number; y: number; rect: Rect; zoom: number; now: Rect | null } | null>(null)
+  const gesture = useRef<{ kind: string; x: number; y: number; rect: Rect; zoom: number; now: Rect | null; group: boolean } | null>(null)
   const [live, setLive] = useState<Rect | null>(null)
   const rect = live ?? panel.rect
   const inView = useStore((s: ReactFlowState) => {
@@ -76,8 +77,14 @@ function CanvasPanel({ panel, status, content, onAttach, onClose }: PanelView & 
 
   const begin = (kind: string) => (e: PointerEvent<HTMLElement>) => {
     if (e.button !== 0 || (e.target as Element).closest('button')) return
+    // Ctrl or Shift on the title bar: picked along with the selected cards, or not.
+    if (kind === 'move' && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+      togglePicked(id)
+      return
+    }
     e.currentTarget.setPointerCapture(e.pointerId)
-    gesture.current = { kind, x: e.clientX, y: e.clientY, rect: panel.rect, zoom: storeApi.getState().transform[2], now: null }
+    const group = kind === 'move' && picked && groupMove.current !== null
+    gesture.current = { kind, x: e.clientX, y: e.clientY, rect: panel.rect, zoom: storeApi.getState().transform[2], now: null, group }
   }
   const drag = {
     onPointerMove: (e: PointerEvent) => {
@@ -86,16 +93,28 @@ function CanvasPanel({ panel, status, content, onAttach, onClose }: PanelView & 
       const dx = (e.clientX - g.x) / g.zoom
       const dy = (e.clientY - g.y) / g.zoom
       if (!g.now && Math.hypot(e.clientX - g.x, e.clientY - g.y) < 3) return
+      if (g.group) {
+        if (!g.now) groupMove.current?.start()
+        g.now = { ...g.rect, x: g.rect.x + dx, y: g.rect.y + dy }
+        groupMove.current?.move(dx, dy)
+        return
+      }
       g.now = g.kind === 'move' ? { ...g.rect, x: g.rect.x + dx, y: g.rect.y + dy } : stretch(g.rect, g.kind, dx, dy)
       setLive(g.now)
     },
     onPointerUp: () => {
       const now = gesture.current?.now
+      const group = gesture.current?.group
       gesture.current = null
+      if (group) {
+        if (now) groupMove.current?.end()
+        return
+      }
       setLive(null)
       if (now) updatePanel(id, { rect: { x: Math.round(now.x), y: Math.round(now.y), width: Math.round(now.width), height: Math.round(now.height) } })
     },
     onPointerCancel: () => {
+      if (gesture.current?.group && gesture.current.now) groupMove.current?.end()
       gesture.current = null
       setLive(null)
     },
@@ -104,7 +123,7 @@ function CanvasPanel({ panel, status, content, onAttach, onClose }: PanelView & 
   return (
     <section
       ref={ref}
-      className={`screen-window canvas-panel nopan nodrag${active || locked ? ' nowheel' : ''}${active ? ' is-active' : ''}${live ? ' is-moving' : ''}`}
+      className={`screen-window canvas-panel nopan nodrag${active || locked ? ' nowheel' : ''}${active ? ' is-active' : ''}${live ? ' is-moving' : ''}${picked ? ' is-picked' : ''}`}
       data-panel={id}
       aria-label={title}
       style={

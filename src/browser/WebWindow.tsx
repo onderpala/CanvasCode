@@ -18,6 +18,7 @@ export interface Webview extends HTMLElement {
   openDevTools: () => void
   inspectElement: (x: number, y: number) => void
   executeJavaScript: (code: string) => Promise<unknown>
+  getWebContentsId: () => number
   cut: () => void
   copy: () => void
   paste: () => void
@@ -42,6 +43,8 @@ export interface BrowserBridge {
   signInSources: () => Promise<Outcome<SignInSource[]>>
   importSignIns: (id: string) => Promise<Outcome<{ imported: number; skipped: number }>>
   clear: () => Promise<Outcome<null>>
+  devtools: (pageId: number, hostId: number | null) => Promise<Outcome<null>>
+  inspect: (pageId: number, x: number, y: number) => Promise<Outcome<null>>
   onOpen: (callback: (value: unknown) => void) => () => void
 }
 
@@ -60,7 +63,20 @@ export function listenForTabs(): () => void {
   )
 }
 
-export const openWebDevTools = () => views.get(useBrowser.getState().active)?.openDevTools()
+/** Show or hide DevTools of the page shown, under it, in the same window. */
+export const openWebDevTools = (show = !useBrowser.getState().devtools) => useBrowser.setState({ devtools: show })
+/** Show the element at x, y of a page in DevTools under it; they open if they are not. */
+export function inspectInPane(view: Webview, x: number, y: number): void {
+  const id = safe(() => view.getWebContentsId())
+  if (typeof id !== 'number') return
+  // x and y are in this window: into the page's own pixels, also when it is zoomed with the canvas.
+  const rect = view.getBoundingClientRect()
+  const scale = rect.width / view.offsetWidth || 1
+  useBrowser.setState({ devtools: true })
+  // Waits in the main process until DevTools are connected.
+  void bridge()?.inspect(id, (x - rect.left) / scale, (y - rect.top) / scale)
+}
+export const openSignIns = () => useBrowser.setState({ importing: true })
 
 /** Reload the page shown, if a page has the focus. */
 export function reloadFocusedPage(): boolean {
@@ -83,7 +99,9 @@ export function WebWindow({ claudeOn, onMenu }: { claudeOn: boolean; onMenu: (x:
   const servers = useServers((s) => s.servers)
   const [typed, setTyped] = useState<string | null>(null)
   const [history, setHistory] = useState({ back: false, forward: false })
-  const [importing, setImporting] = useState(false)
+  const importing = useBrowser((s) => !!s.importing)
+  const setImporting = (on: boolean) => useBrowser.setState({ importing: on })
+  const devtools = useBrowser((s) => !!s.devtools)
   const [picking, setPicking] = useState(false)
   const [copied, setCopied] = useState(false)
   const addressRef = useRef<HTMLInputElement | null>(null)
@@ -183,7 +201,8 @@ export function WebWindow({ claudeOn, onMenu }: { claudeOn: boolean; onMenu: (x:
           title="Click an element in the page to see its details, and point Claude to it">
           {picking ? 'Click an element' : 'Inspect'}
         </button>
-        <button type="button" title="Bring in your sign-ins from another browser" onClick={() => setImporting(true)}>Sign-ins</button>
+        <button type="button" className={devtools ? 'is-active' : undefined} disabled={!tab.url} title="DevTools of this page, under it (right-click for more)"
+          aria-pressed={devtools} onClick={() => openWebDevTools()}>DevTools</button>
       </form>
 
       <div className="preview__page">
@@ -230,6 +249,7 @@ export function WebWindow({ claudeOn, onMenu }: { claudeOn: boolean; onMenu: (x:
         )}
         {importing && <ImportSignIns onClose={() => setImporting(false)} onDone={() => views.forEach((v) => safe(() => v.reload()))} />}
       </div>
+      {devtools && tab.url && <DevToolsPane key={tab.id} tabId={tab.id} />}
 
       {picked && (
         <div className="preview__picked">
@@ -237,7 +257,7 @@ export function WebWindow({ claudeOn, onMenu }: { claudeOn: boolean; onMenu: (x:
             <strong title={picked.element.selector}>{picked.element.selector.split(' > ').pop()}</strong>
             <span>{picked.element.width} × {picked.element.height}</span>
             <span className="preview__spacer" />
-            <button type="button" className="button" onClick={() => view()?.openDevTools()}>DevTools</button>
+            <button type="button" className="button" onClick={() => openWebDevTools(true)}>DevTools</button>
             <button type="button" className="button" onClick={() => void navigator.clipboard.writeText(describePicked(picked.url, picked.element)).then(() => setCopied(true))}>
               {copied ? 'Copied' : 'Copy'}
             </button>
@@ -391,6 +411,68 @@ function ImportSignIns({ onClose, onDone }: { onClose: () => void; onDone: () =>
           </button>
         )}
       </div>
+    </div>
+  )
+}
+
+/**
+ * DevTools of a tab, drawn in an empty page under it: the page's DevTools are
+ * pointed there by the main process. A new empty page each time, as one that
+ * held DevTools cannot take them again.
+ */
+function DevToolsPane({ tabId }: { tabId: number }) {
+  const hostRef = useRef<Webview | null>(null)
+  const [height, setHeight] = useState(() => Number(localStorage.getItem('canvascode.devtools-height')) || 320)
+  const [problem, setProblem] = useState<string | null>(null)
+  const drag = useRef<{ y: number; height: number } | null>(null)
+
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    let done = false
+    const ready = () => {
+      if (done) return
+      done = true
+      const page = views.get(tabId)
+      const hostId = safe(() => host.getWebContentsId())
+      const id = page && safe(() => page.getWebContentsId())
+      if (!page || typeof id !== 'number' || typeof hostId !== 'number') return setProblem('The page is not ready yet. Try again in a moment.')
+      void bridge()?.devtools(id, hostId).then((result) => {
+        if (!result.ok) setProblem(result.message)
+      })
+    }
+    host.addEventListener('dom-ready', ready)
+    return () => {
+      host.removeEventListener('dom-ready', ready)
+    }
+  }, [tabId])
+
+  return (
+    <div className="browser__devtools" style={{ height }}>
+      <div
+        className="browser__devtools-edge"
+        title="Drag to resize"
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId)
+          drag.current = { y: e.clientY, height }
+        }}
+        onPointerMove={(e) => {
+          if (!drag.current) return
+          // In the window's own pixels, also when it is zoomed on the canvas.
+          const scale = e.currentTarget.getBoundingClientRect().width / e.currentTarget.offsetWidth || 1
+          setHeight(Math.max(120, Math.min(1400, drag.current.height - (e.clientY - drag.current.y) / scale)))
+        }}
+        onPointerUp={() => {
+          drag.current = null
+          localStorage.setItem('canvascode.devtools-height', String(Math.round(height)))
+        }}
+      />
+      <div className="browser__devtools-bar">
+        <span>DevTools</span>
+        {problem && <span className="browser__devtools-problem">{problem}</span>}
+        <button type="button" aria-label="Close DevTools" title="Close DevTools" onClick={() => openWebDevTools(false)}>×</button>
+      </div>
+      <webview ref={hostRef as React.Ref<HTMLWebViewElement>} src="about:blank" partition="persist:browser" className="browser__devtools-host" />
     </div>
   )
 }

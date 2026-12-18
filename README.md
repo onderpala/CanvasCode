@@ -57,7 +57,19 @@ file under the pointer instead of zooming. Locking also arranges what is in view
 it, closing the gaps (*View → Arrange When Locking*); unlocking puts everything back.
 **Views** keeps an arranged view by name, in the folder's `.canvascode/canvas.json`:
 Alt+1 to Alt+9 go to the saved views, locking the canvas, and unlocking puts everything
-back as it was before.
+back as it was before. Terminals and other windows on the canvas are kept in a view too.
+On a screen of another size, or with a window of the view no longer open, the view is
+arranged again in the same rows to fill the screen, with text as large as when it was
+saved.
+
+**Shift and drag** draws a box around cards and windows (a plain drag while the canvas is
+locked); Ctrl or Shift and a click on a window's title bar adds it, and *Canvas → Select
+Everything in View* (Ctrl+Shift+A) picks all that is in view. Dragging any of them moves
+them all, in the order they are in.
+
+Right-click a button in the toolbar for what can be done with it: a window on the canvas
+can be brought into view from there, the Web window's DevTools and sign-ins are there too.
+**DevTools** of a page open under it, inside the Web window, also on the canvas.
 
 *File → Sync Chats and Canvas with GitHub* keeps Claude Code's chats of the open folder and
 its canvas in a private repository of your account, `canvascode-sync`, which CanvasCode

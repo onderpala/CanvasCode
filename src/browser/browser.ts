@@ -17,6 +17,10 @@ export interface Tab {
 interface BrowserState {
   tabs: readonly Tab[]
   active: number
+  /** DevTools shown under the page. */
+  devtools?: boolean
+  /** Bringing in sign-ins from another browser. */
+  importing?: boolean
 }
 
 const KEY = 'canvascode.browser'

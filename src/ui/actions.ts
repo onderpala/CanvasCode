@@ -25,6 +25,7 @@ export type AppAction =
   | 'sync-github'
   | 'arrange-view'
   | 'save-view'
+  | 'select-in-view'
   | 'views-menu'
   | `view:${number}`
   | `pref:${string}`

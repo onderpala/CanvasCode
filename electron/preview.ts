@@ -43,8 +43,10 @@ export function guardPreview(win: BrowserWindow): void {
     preferences.contextIsolation = true
     preferences.sandbox = true
     preferences.webSecurity = true
-    preferences.partition = params.partition = PARTITION
-    if (!isWeb(params.src)) event.preventDefault()
+    // about:blank is where DevTools are drawn, apart from the pages.
+    const host = params.src === 'about:blank'
+    preferences.partition = params.partition = host ? 'devtools-host' : PARTITION
+    if (!isWeb(params.src) && !host) event.preventDefault()
   })
   win.webContents.on('did-attach-webview', (_event, page) => {
     page.setWindowOpenHandler(({ url, disposition }) => {
