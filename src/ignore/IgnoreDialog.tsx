@@ -20,8 +20,10 @@ export function IgnoreDialog({ files, canAsk, onIgnore, onKeep, onShow, onClose 
   const memory = useIgnore((s) => s.memory)
   const root = useIgnore((s) => s.root)
   const ignored = root === null ? [] : projectOf(memory, root).ignored
-  /** Suggested files the user has unticked. */
-  const [off, setOff] = useState<ReadonlySet<string>>(new Set())
+  /** Suggested files the user has unticked. Guesses start unticked: only clear cases are picked for you. */
+  const [off, setOff] = useState<ReadonlySet<string>>(
+    () => new Set(groups.filter((g) => !g.sure && !g.reason.startsWith('Claude:')).flatMap((g) => g.paths)),
+  )
   const [asking, setAsking] = useState(false)
   const [note, setNote] = useState<string | null>(null)
   const all = useMemo(() => groups.flatMap((group) => group.paths), [groups])

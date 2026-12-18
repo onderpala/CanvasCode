@@ -1,4 +1,4 @@
-import { noiseInName, noiseInText } from './noise'
+import { maybeNoise, noiseInName, noiseInText } from './noise'
 
 /**
  * What is learned about which files someone does not need to see. Kept on this
@@ -19,6 +19,8 @@ export interface Project {
   /** Hidden by hand, and not shown again since. Folders end in '/'. */
   hid: string[]
   used: string[]
+  /** Folders ('a/b/') whose files were on screen, near enough to read. */
+  seen?: string[]
   visits: number
   lastVisit: number
 }
@@ -45,6 +47,8 @@ const VISIT_GAP_MS = 60 * 60 * 1000
 const NEVER_OPENED_VISITS = 6
 const NEVER_OPENED_USED = 10
 const NEVER_OPENED_FILES = 5
+const NEVER_OPENED_SHARE = 0.35
+const MOST_SEEN = 2000
 
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 const isInside = (path: string, folder: string) => path.startsWith(folder)
@@ -118,6 +122,16 @@ export function learnUsed(memory: Memory, root: string, path: string): Memory {
   return vote(withProject(memory, root, { used: [...used, path].slice(-MOST_USED) }), kindsOf(path), false)
 }
 
+/** Files were on screen, near enough to read: their folders are not unused. */
+export function learnSeen(memory: Memory, root: string, paths: string[]): Memory {
+  const { seen = [] } = projectOf(memory, root)
+  const folders = new Set(seen)
+  const before = folders.size
+  for (const path of paths) folders.add(path.slice(0, path.lastIndexOf('/') + 1))
+  if (folders.size === before) return memory
+  return withProject(memory, root, { seen: [...folders].slice(-MOST_SEEN) })
+}
+
 /** A file or folder ('a/b/') got another name. */
 export function moved(memory: Memory, root: string, from: string, to: string): Memory {
   const place = (path: string) => (path === from || (from.endsWith('/') && path.startsWith(from)) ? to + path.slice(from.length) : path)
@@ -168,6 +182,11 @@ export function suggest(memory: Memory, root: string, files: SeenFile[], already
       add(noise, true, path)
       continue
     }
+    const maybe = maybeNoise(path, text)
+    if (maybe) {
+      add(maybe, false, path)
+      continue
+    }
     const kind = kindsOf(path).find((k) => {
       const [hides, uses] = memory.votes[k] ?? [0, 0]
       return hides - 3 * uses >= 3
@@ -183,14 +202,17 @@ export function suggest(memory: Memory, root: string, files: SeenFile[], already
       for (let at = path.indexOf('/'); at >= 0; at = path.indexOf('/', at + 1)) {
         const folder = path.slice(0, at + 1)
         if (project.used.some((used) => isInside(used, folder))) continue
+        // Read on the canvas without being opened counts too.
+        if (project.seen?.some((seen) => seen.startsWith(folder))) continue
         // The widest one that holds nothing that was used.
         inFolder.set(folder, [...(inFolder.get(folder) ?? []), path])
         break
       }
     }
-    for (const paths of inFolder.values()) {
-      if (paths.length < NEVER_OPENED_FILES) continue
-      for (const path of paths) add(`In folders you have not opened in ${project.visits} visits`, false, path)
+    const quiet = [...inFolder.values()].filter((paths) => paths.length >= NEVER_OPENED_FILES).flat()
+    // Never a large part of the board at once: that is more likely a gap in what was noticed.
+    if (quiet.length <= files.length * NEVER_OPENED_SHARE) {
+      for (const path of quiet) add(`In folders you have not opened or looked at in ${project.visits} visits`, false, path)
     }
   }
   return [...groups.values()]

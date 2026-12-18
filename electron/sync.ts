@@ -73,12 +73,6 @@ async function writeAtomic(file: string, text: string): Promise<void> {
   await fs.rename(temporary, file)
 }
 
-/** Two copies of a chat: Claude Code only adds to them, so the longer one holds the other. */
-export function newer(a: string, b: string): 'a' | 'b' | 'same' {
-  if (a === b) return 'same'
-  return a.length >= b.length ? 'a' : 'b'
-}
-
 export interface SyncPlace {
   /** The clone of the repository, on this computer. */
   clone: string
@@ -109,53 +103,116 @@ export async function prepareClone({ clone, url, access, allowFile }: SyncPlace)
   }
 }
 
-export async function syncProject(
-  place: SyncPlace,
-  root: string,
-  remote: string | null,
-  identity: { name: string; email: string },
-): Promise<SyncResult> {
+export interface SyncPlan {
+  key: string
+  /** Chats here that GitHub does not have, or has only the start of. */
+  send: string[]
+  /** Chats on GitHub that are not here, or of which this computer has only the start. */
+  bring: string[]
+  /** Chats that went on differently on two computers: both stay as they are. */
+  differ: string[]
+  /** Too large for GitHub; they stay here. */
+  tooLarge: string[]
+  canvas: 'send' | 'bring' | null
+  /** Sizes, for telling the user. */
+  sendBytes: number
+  bringBytes: number
+}
+
+/** `a` holds all of `b` and goes on after it. */
+const extends_ = (a: string, b: string) => a.length > b.length && a.startsWith(b)
+
+/** What a sync would do, without doing it. */
+export async function planSync(place: SyncPlace, root: string, remote: string | null): Promise<SyncPlan> {
   if (!path.isAbsolute(root)) throw new Error('No folder is open.')
   await prepareClone(place)
   const key = projectKey(root, remote)
   const shared = path.join(place.clone, 'projects', key)
   const local = path.join(claudeHome(), 'projects', claudeFolderName(root))
-  const result: SyncResult = { up: 0, down: 0, skipped: 0, canvas: null }
-
-  // Chats: the longer copy wins, both ways.
+  const plan: SyncPlan = { key, send: [], bring: [], differ: [], tooLarge: [], canvas: null, sendBytes: 0, bringBytes: 0 }
   const names = new Set([...(await listFiles(local)), ...(await listFiles(path.join(shared, 'claude')))])
-  for (const name of names) {
+  for (const name of [...names].sort()) {
     const mine = await readIf(path.join(local, name))
     const theirsShared = await readIf(path.join(shared, 'claude', name))
     const theirs = theirsShared === null ? null : fromShared(theirsShared, root)
-    if (mine !== null && (theirs === null || newer(mine, theirs) === 'a')) {
-      if (theirs !== null && mine === theirs) continue
-      if (Buffer.byteLength(mine) > MOST_BYTES) {
-        result.skipped++
-        continue
+    if (mine === theirs) continue
+    if (mine !== null && (theirs === null || extends_(mine, theirs))) {
+      if (Buffer.byteLength(mine) > MOST_BYTES) plan.tooLarge.push(name)
+      else {
+        plan.send.push(name)
+        plan.sendBytes += Buffer.byteLength(mine)
       }
-      await writeAtomic(path.join(shared, 'claude', name), toShared(mine, root))
-      result.up++
-    } else if (theirs !== null && (mine === null || newer(mine, theirs) === 'b')) {
+    } else if (theirs !== null && (mine === null || extends_(theirs, mine))) {
+      plan.bring.push(name)
+      plan.bringBytes += Buffer.byteLength(theirs)
+    } else plan.differ.push(name)
+  }
+  const { mineText, mineAt, theirs } = await canvases(root, shared)
+  if (mineText !== null && (!theirs || (mineAt > theirs.savedAt && mineText !== theirs.text))) plan.canvas = 'send'
+  else if (theirs && theirs.text !== mineText && (mineText === null || theirs.savedAt > mineAt)) plan.canvas = 'bring'
+  return plan
+}
+
+async function canvases(root: string, shared: string) {
+  const canvasFile = path.join(root, '.canvascode', 'canvas.json')
+  const mineText = await readIf(canvasFile)
+  const mineAt = mineText === null ? 0 : (await fs.stat(canvasFile)).mtimeMs
+  let theirs: { savedAt: number; text: string } | null = null
+  try {
+    const parsed = JSON.parse((await readIf(path.join(shared, 'canvas.json'))) ?? 'null')
+    if (parsed && typeof parsed.text === 'string' && typeof parsed.savedAt === 'number') theirs = parsed
+  } catch {}
+  return { mineText, mineAt, theirs }
+}
+
+/** Where anything replaced on this computer is kept first. */
+export const backupFolder = () => path.join(claudeHome(), 'canvascode-backups')
+
+/**
+ * Carry out a plan. Nothing here is deleted, and a chat is only replaced by a
+ * longer copy of itself, after the old one is put in the backup folder.
+ * `sendOnly` brings nothing back.
+ */
+export async function applySync(
+  place: SyncPlace,
+  root: string,
+  plan: SyncPlan,
+  sendOnly: boolean,
+  identity: { name: string; email: string },
+): Promise<SyncResult & { verified: boolean }> {
+  const shared = path.join(place.clone, 'projects', plan.key)
+  const local = path.join(claudeHome(), 'projects', claudeFolderName(root))
+  const result = { up: 0, down: 0, skipped: plan.tooLarge.length, canvas: null as string | null, verified: true }
+  const backup = path.join(backupFolder(), `${new Date().toISOString().replace(/[:.]/g, '-')}`, claudeFolderName(root))
+
+  for (const name of plan.send) {
+    const mine = await readIf(path.join(local, name))
+    const theirs = await readIf(path.join(shared, 'claude', name))
+    // Checked again: it may have changed since the plan was made.
+    if (mine === null || (theirs !== null && !extends_(mine, fromShared(theirs, root)))) continue
+    await writeAtomic(path.join(shared, 'claude', name), toShared(mine, root))
+    result.up++
+  }
+  if (!sendOnly) {
+    for (const name of plan.bring) {
+      const theirsShared = await readIf(path.join(shared, 'claude', name))
+      if (theirsShared === null) continue
+      const theirs = fromShared(theirsShared, root)
+      const mine = await readIf(path.join(local, name))
+      if (mine !== null) {
+        if (!extends_(theirs, mine)) continue
+        await writeAtomic(path.join(backup, name), mine)
+      }
       await writeAtomic(path.join(local, name), theirs)
       result.down++
     }
   }
-
-  // The canvas: the one saved last wins.
-  const canvasFile = path.join(root, '.canvascode', 'canvas.json')
-  const mineText = await readIf(canvasFile)
-  const mineAt = mineText === null ? 0 : (await fs.stat(canvasFile)).mtimeMs
-  const theirsCanvas = await readIf(path.join(shared, 'canvas.json'))
-  let theirs: { savedAt: number; text: string } | null = null
-  try {
-    const parsed = theirsCanvas && JSON.parse(theirsCanvas)
-    if (parsed && typeof parsed.text === 'string' && typeof parsed.savedAt === 'number') theirs = parsed
-  } catch {}
-  if (mineText !== null && (!theirs || (mineAt > theirs.savedAt && mineText !== theirs.text))) {
+  const { mineText, mineAt, theirs } = await canvases(root, shared)
+  if (plan.canvas === 'send' && mineText !== null) {
     await writeAtomic(path.join(shared, 'canvas.json'), JSON.stringify({ savedAt: Math.round(mineAt), text: mineText }))
     result.up++
-  } else if (theirs && theirs.text !== mineText && (mineText === null || theirs.savedAt > mineAt)) {
+  } else if (plan.canvas === 'bring' && theirs && !sendOnly) {
+    if (mineText !== null) await writeAtomic(path.join(backup, 'canvas.json'), mineText)
     result.canvas = theirs.text
     result.down++
   }
@@ -165,10 +222,27 @@ export async function syncProject(
   const staged = (await git(['diff', '--cached', '--name-only'])).toString().trim()
   if (staged) {
     await runGit(
-      ['-c', `user.name=${identity.name}`, '-c', `user.email=${identity.email}`, 'commit', '--quiet', '-m', `Sync ${key}`],
+      ['-c', `user.name=${identity.name}`, '-c', `user.email=${identity.email}`, 'commit', '--quiet', '-m', `Sync ${plan.key}`],
       { cwd: place.clone, access: place.access },
     )
     await git(['push', '--quiet', 'origin', 'HEAD'])
+    // What GitHub has now is what was sent.
+    const head = (await git(['rev-parse', 'HEAD'])).toString().trim()
+    const branch = (await git(['rev-parse', '--abbrev-ref', 'HEAD'])).toString().trim()
+    const there = (await git(['ls-remote', 'origin', `refs/heads/${branch}`])).toString().split(/\s/)[0]
+    result.verified = there === head
   }
+  return result
+}
+
+/** Plan and carry out at once, both ways. */
+export async function syncProject(
+  place: SyncPlace,
+  root: string,
+  remote: string | null,
+  identity: { name: string; email: string },
+): Promise<SyncResult> {
+  const plan = await planSync(place, root, remote)
+  const { verified: _, ...result } = await applySync(place, root, plan, false, identity)
   return result
 }

@@ -3,9 +3,10 @@ import { isRunning, usePlugins } from '../plugins/plugins'
 import { useApp } from '../store'
 import { ClaudeStatus } from '../claude/ClaudeWindow'
 import { useGit } from '../git/git'
+import { useViews } from '../canvas/views'
 import type { AppAction } from './actions'
 import { WindowControls } from './WindowControls'
-import { ArrangeIcon, BrowserIcon, ClaudeIcon, ExplorerIcon, GitIcon, LockIcon, PluginsIcon, PreviewIcon, TerminalIcon } from './icons'
+import { ArrangeIcon, BrowserIcon, ViewsIcon, ClaudeIcon, ExplorerIcon, GitIcon, LockIcon, PluginsIcon, TerminalIcon } from './icons'
 
 interface MenuItem {
   /** Where labels may repeat. */
@@ -44,13 +45,13 @@ interface AppMenuBarProps {
   claudeOpen: boolean
   terminalOpen: boolean
   previewOpen: boolean
-  browserOpen: boolean
   gitOpen: boolean
   /** A folder is open, rather than the sample board. */
   folderOpen: boolean
 }
 
-export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, terminalOpen, previewOpen, browserOpen, gitOpen, folderOpen }: AppMenuBarProps) {
+export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, terminalOpen, previewOpen, gitOpen, folderOpen }: AppMenuBarProps) {
+  const views = useViews((s) => s.views)
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
 
@@ -62,7 +63,6 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
   const claudeOn = useApp((s) => !!s.plugins['claude-code'])
   const terminalOn = useApp((s) => !!s.plugins.terminal)
   const previewOn = useApp((s) => !!s.plugins['web-preview'])
-  const browserOn = useApp((s) => !!s.plugins['web-browser'])
   const ignoreOn = useApp((s) => !!s.plugins['auto-ignore'])
   const commands = usePlugins((s) => s.commands)
   const allowed = usePlugins((s) => s.allowed)
@@ -130,10 +130,7 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
             ]
           : []),
         ...(previewOn
-          ? [{ label: 'Web Preview', shortcut: 'Ctrl+Shift+B', action: 'toggle-preview' as const, checked: previewOpen }]
-          : []),
-        ...(browserOn
-          ? [{ label: 'Browser', shortcut: 'Ctrl+Shift+O', action: 'toggle-browser' as const, checked: browserOpen }]
+          ? [{ label: 'Web', shortcut: 'Ctrl+Shift+B', action: 'toggle-preview' as const, checked: previewOpen }]
           : []),
         {
           label: 'Plugins',
@@ -156,6 +153,9 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
         { separator: true },
         { label: 'Lock Canvas', shortcut: 'Ctrl+Shift+K', action: 'toggle-lock', checked: locked },
         { label: 'Arrange What Is in View', action: 'arrange-view' },
+        { label: 'Save This View', action: 'save-view', disabled: !folderOpen },
+        { label: 'Saved Views…', action: 'views-menu', disabled: !folderOpen },
+        ...views.map((view, index) => ({ key: `view-${index}`, label: `   ${view.name}`, shortcut: `Alt+${index + 1}`, action: `view:${index + 1}` as const })),
         { label: 'Arrange When Locking', action: 'pref:arrangeOnLock', checked: preferences.arrangeOnLock },
         { label: 'File Sizes in Explorer', action: 'pref:showFileSizes', checked: preferences.showFileSizes },
         { heading: 'Folder colours' },
@@ -211,6 +211,7 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
         { label: 'Attach Selected File', shortcut: 'A', action: 'attach-selected', disabled: selectedCount !== 1 },
         { label: 'Hide Selected Files', shortcut: 'H', action: 'hide-selected', disabled: selectedCount === 0 },
         { label: 'Show All Hidden Files', shortcut: 'Shift+H', action: 'show-hidden', disabled: hiddenCount === 0 },
+        { label: 'Hide and Show Folders…', shortcut: 'Ctrl+Shift+H', action: 'hidden-menu', disabled: !folderOpen },
         ...(ignoreOn ? [{ label: 'Ignored Files…', action: 'ignored-files' as const }] : []),
         { separator: true },
         { label: 'Tidy Up Board', action: 'tidy' },
@@ -322,16 +323,25 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
           <button
             type="button"
             className="menubar__toggle menubar__hidden"
-            onClick={() => onAction('show-hidden')}
-            title="Show all hidden files (Shift+H)"
+            onClick={() => onAction('hidden-menu')}
+            title="See what is hidden, and hide or show folders and files"
+            aria-haspopup="dialog"
           >
-            {hiddenCount.toLocaleString('en')} hidden <span>Show all</span>
+            {hiddenCount.toLocaleString('en')} hidden <span aria-hidden="true">▾</span>
           </button>
         )}
         <div className="menubar__group" aria-label="Canvas">
           <Toggle active={locked} onClick={() => onAction('toggle-lock')} icon={<LockIcon open={!locked} />} label={locked ? 'Locked' : 'Lock'}
             title={locked ? 'Unlock the canvas: things go back to where they were (Ctrl+Shift+K)' : 'Lock the canvas: the wheel scrolls what is under the pointer (Ctrl+Shift+K)'} />
           {locked && <Toggle onClick={() => onAction('arrange-view')} icon={<ArrangeIcon />} label="Arrange" title="Fill the view with what is in it, closing the gaps" />}
+          {(locked || views.length > 0) && folderOpen && (
+            <button type="button" className="menubar__toggle menubar__views" onClick={() => onAction('views-menu')} aria-haspopup="dialog"
+              title="Saved views: save this one, or go to one (Alt+1 to Alt+9)">
+              <ViewsIcon />
+              <span className="menubar__label">Views{views.length > 0 ? ` ${views.length}` : ''}</span>
+              <span aria-hidden="true">▾</span>
+            </button>
+          )}
         </div>
         <div className="menubar__group" aria-label="Project">
           <Toggle active={explorerOpen} onClick={() => onAction('toggle-explorer')} icon={<ExplorerIcon />} label="Explorer" title="Show or hide the Explorer (Ctrl+B)" />
@@ -355,12 +365,7 @@ export function AppMenuBar({ onAction, selectedCount, hiddenCount, claudeOpen, t
             {terminalOn && <Toggle active={terminalOpen} onClick={() => onAction('toggle-terminal')} icon={<TerminalIcon />} label="Terminal" title="Show or hide terminals (Ctrl+T)" />}
           </div>
         )}
-        {(previewOn || browserOn) && (
-          <div className="menubar__group" aria-label="Web">
-            {previewOn && <Toggle active={previewOpen} onClick={() => onAction('toggle-preview')} icon={<PreviewIcon />} label="Preview" title="Show or hide the web preview (Ctrl+Shift+B)" />}
-            {browserOn && <Toggle active={browserOpen} onClick={() => onAction('toggle-browser')} icon={<BrowserIcon />} label="Browser" title="Show or hide the browser (Ctrl+Shift+O)" />}
-          </div>
-        )}
+        {previewOn && <Toggle active={previewOpen} onClick={() => onAction('toggle-preview')} icon={<BrowserIcon />} label="Web" title="Show or hide the web window: your dev server and other sites (Ctrl+Shift+B)" />}
         <Toggle active={pluginsOpen} onClick={() => onAction('toggle-plugins')} icon={<PluginsIcon />} label="Plugins" title="Show or hide Plugins (Ctrl+Shift+P)" />
       </div>
       <WindowControls />

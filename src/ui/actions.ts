@@ -7,6 +7,7 @@ export type AppAction =
   | 'tidy'
   | 'hide-selected'
   | 'show-hidden'
+  | 'hidden-menu'
   | 'attach-selected'
   | 'font-reset'
   | 'new-file'
@@ -20,10 +21,12 @@ export type AppAction =
   | 'toggle-terminal'
   | 'new-terminal'
   | 'toggle-preview'
-  | 'toggle-browser'
   | 'toggle-lock'
   | 'sync-github'
   | 'arrange-view'
+  | 'save-view'
+  | 'views-menu'
+  | `view:${number}`
   | `pref:${string}`
   | 'reload'
   | 'toggle-git'

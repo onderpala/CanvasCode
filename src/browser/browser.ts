@@ -8,6 +8,10 @@ export interface Tab {
   loading: boolean
   /** Playing sound right now. */
   audible: boolean
+  /** Asked from outside to go somewhere; `n` tells two asks for one address apart. */
+  request?: { url: string; n: number }
+  /** Why the page did not load, until it loads. */
+  problem?: string | null
 }
 
 interface BrowserState {
@@ -80,6 +84,38 @@ export function closeTab(id: number): void {
 
 export const updateTab = (id: number, patch: Partial<Tab>) =>
   useBrowser.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)) }))
+
+let requests = 0
+
+/**
+ * Show an address, such as a dev server's: in the tab already on that site if
+ * there is one, else in a new tab.
+ */
+export function openUrl(url: string): void {
+  const origin = originOf(url)
+  const { tabs, active } = useBrowser.getState()
+  const same = [tabs.find((t) => t.id === active), ...tabs].find((t) => t && (t.url === null ? t.id === active : originOf(t.url) === origin))
+  if (!same) {
+    openTab(url)
+    return
+  }
+  useBrowser.setState({ active: same.id })
+  if (same.url === null) updateTab(same.id, { url, title: hostOf(url) })
+  else updateTab(same.id, { request: { url, n: ++requests } })
+}
+
+const originOf = (url: string) => {
+  try {
+    return new URL(url).origin
+  } catch {
+    return url
+  }
+}
+
+export const activeTab = (): Tab => {
+  const { tabs, active } = useBrowser.getState()
+  return tabs.find((t) => t.id === active) ?? tabs[0]
+}
 
 export const SEARCH = 'https://www.google.com/search?q='
 

@@ -7,8 +7,8 @@ import { claudeTerminal, stopClaude, useClaude } from '../claude/session'
 import type { Panel } from '../panels/panels'
 import { runCommand } from '../plugins/host'
 import { commandsFor } from '../plugins/plugins'
-import { usePreview } from '../preview/preview'
-import { openPreviewDevTools, type PageClick } from '../preview/PreviewWindow'
+import { activeTab } from '../browser/browser'
+import { openWebDevTools, type PageClick } from '../browser/WebWindow'
 import { terminalView } from '../terminal/terminals'
 import { isOnDisk, saveFile } from '../workspace'
 import type { Target } from '../canvas/visibility'
@@ -243,7 +243,7 @@ export interface PanelOps extends BoardOps {
 export function panelMenu(panel: Panel, ops: PanelOps): ContextMenuGroups {
   const { id, kind } = panel
   const terminal = kind === 'claude' ? claudeTerminal() : kind === 'terminal' ? terminalView(panel.number!) : undefined
-  const { url } = usePreview.getState()
+  const { url } = activeTab()
   return [
     terminal
       ? [
@@ -255,7 +255,7 @@ export function panelMenu(panel: Panel, ops: PanelOps): ContextMenuGroups {
       ? [
           item('Open in Browser', () => window.canvas?.openOutside(url)),
           item('Copy Address', () => copyText(url)),
-          item('Open DevTools', openPreviewDevTools),
+          item('Open DevTools', openWebDevTools),
         ]
       : [],
     panel.onCanvas

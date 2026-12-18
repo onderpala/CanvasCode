@@ -6,13 +6,12 @@ import { createTerminal, onTerminalEnded, resetTerminals } from '../terminal/ter
 
 export const CLAUDE_PANEL = 'claude'
 export const PREVIEW_PANEL = 'preview'
-export const BROWSER_PANEL = 'browser'
 export const WIDE_DOCK = 660
 
 /** Claude Code, a terminal or the web preview: attached to the screen, or a card on the canvas. */
 export interface Panel {
   id: string
-  kind: 'claude' | 'preview' | 'browser' | 'terminal' | 'plugin'
+  kind: 'claude' | 'preview' | 'terminal' | 'plugin'
   /** Id of the plugin it belongs to, for its window. */
   plugin?: string
   /** For terminals. */
@@ -38,20 +37,15 @@ const CLAUDE: Panel = {
   placement: { x: 24, y: 24, fromRight: true, fromBottom: true, width: WIDE_DOCK, height: 520, dock: 'right' },
   rect: { x: 0, y: 0, width: 760, height: 560 },
 }
+/** Your dev server and any other site, in tabs. */
 const PREVIEW: Panel = {
-  id: PREVIEW_PANEL, kind: 'preview', title: 'Web Preview', accent: '#22a6b8', open: false, onCanvas: false, z: 0,
-  placement: { x: 24, y: 24, fromRight: true, fromBottom: false, width: 720, height: 560, dock: 'right' },
-  rect: { x: 0, y: 0, width: 1024, height: 720 },
-}
-
-const BROWSER: Panel = {
-  id: BROWSER_PANEL, kind: 'browser', title: 'Browser', accent: '#5b8def', open: false, onCanvas: false, z: 0,
-  placement: { x: 24, y: 24, fromRight: true, fromBottom: false, width: 860, height: 640, dock: 'right' },
+  id: PREVIEW_PANEL, kind: 'preview', title: 'Web', accent: '#22a6b8', open: false, onCanvas: false, z: 0,
+  placement: { x: 24, y: 24, fromRight: true, fromBottom: false, width: 760, height: 600, dock: 'right' },
   rect: { x: 0, y: 0, width: 1100, height: 760 },
 }
 
 export const usePanels = create<{ panels: readonly Panel[]; /** On the canvas, the one that takes input. */ active: string | null }>(
-  () => ({ panels: [CLAUDE, PREVIEW, BROWSER], active: null }),
+  () => ({ panels: [CLAUDE, PREVIEW], active: null }),
 )
 
 export const getPanel = (id: string) => usePanels.getState().panels.find((p) => p.id === id)

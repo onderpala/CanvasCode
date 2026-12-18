@@ -16,6 +16,7 @@ test('a canvas comes back as it was written', () => {
     version: 1, view: { x: 1, y: 2, zoom: 0.5 }, cards: { 'a.ts': [1.5, -2, 440, 320], 'b/c.ts': [null, null, 440, 320] },
     rules: { 'b/': true, '': false }, attached: [{ file: 'a.ts', placement }], fonts: { 'a.ts': 70 }, folders: ['new'], links: [['a.ts', 'b/c.ts']],
     panels: { claude: { open: false, onCanvas: true, placed: true, rect: { x: 0, y: 0, width: 700, height: 500 }, placement } },
+    views: [{ name: 'Server', view: { x: 5, y: 6, zoom: 1.2 }, cards: { 'a.ts': [0, 0, 600, 400] }, panels: { preview: { x: 620, y: 0, width: 800, height: 400 } } }],
   }
   assert.deepEqual(JSON.parse(JSON.stringify(readSession(writeSession(session)))), session)
   assert.deepEqual(JSON.parse(JSON.stringify(readSession(writeSession({ ...session, cards: {} })).cards)), {})
@@ -57,4 +58,13 @@ test('text size goes from half to four times the ordinary one', () => {
   assert.deepEqual([0, 50, 75, 100].map(toPx), [6, 12, 24, 48])
   for (let size = 1; size <= 100; size++) assert.ok(toPx(size) > toPx(size - 1))
   assert.deepEqual([-5, 3.6, 500, NaN, '5'].map(validSize), [0, 4, 100, null, null])
+})
+
+test('saved views keep only what makes sense, nine at most', () => {
+  const good = { name: 'x'.repeat(80), view: { x: 0, y: 0, zoom: 1 }, cards: { 'a.ts': [0, 0, 400, 300], 'b.ts': [0, 0, 5, 5] }, panels: { p: { x: 0, y: 0 } } }
+  const read = readSession(JSON.stringify({ version: 1, views: [good, { name: 'empty', view: good.view, cards: {} }, { name: 'no view', cards: good.cards }, ...Array(12).fill(good)] }))
+  assert.equal(read.views.length, 9)
+  assert.equal(read.views[0].name.length, 60)
+  assert.deepEqual(JSON.parse(JSON.stringify(read.views[0].cards)), { 'a.ts': [0, 0, 400, 300] })
+  assert.deepEqual(JSON.parse(JSON.stringify(readSession('{"version":1}').views)), [])
 })

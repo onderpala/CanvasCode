@@ -47,3 +47,73 @@ export function noiseInText(name: string, text: string): string | null {
   }
   return null
 }
+
+/**
+ * Files that are likely of little use on the canvas, but not certainly: suggested,
+ * never left off without asking. By folder, name or text.
+ */
+const MAYBE_FOLDERS: Record<string, string> = {
+  migrations: 'Database migrations', fixtures: 'Test data', testdata: 'Test data', __mocks__: 'Test mocks', __fixtures__: 'Test data',
+}
+
+export function maybeNoise(relative: string, text: string): string | null {
+  const parts = relative.split('/')
+  const name = parts.pop()!
+  for (const [index, part] of parts.entries()) {
+    const key = part.toLowerCase()
+    if (Object.hasOwn(MAYBE_FOLDERS, key)) return MAYBE_FOLDERS[key]
+    if (key === 'alembic' && parts[index + 1] === 'versions') return 'Database migrations'
+  }
+  if (/\.pyi$/i.test(name) || /^(vite-env|env|react-app-env)\.d\.ts$/i.test(name)) return 'Type stubs'
+  if (isEmpty(name, text)) return 'Empty files'
+  if (onlyLinks(name, text)) return 'Only point to other files'
+  return null
+}
+
+const LINE_COMMENT: Record<string, RegExp> = {
+  py: /^\s*#/, ts: /^\s*(\/\/|\/\*|\*)/, tsx: /^\s*(\/\/|\/\*|\*)/, js: /^\s*(\/\/|\/\*|\*)/, jsx: /^\s*(\/\/|\/\*|\*)/,
+  rs: /^\s*\/\//, go: /^\s*(\/\/|\/\*|\*)/,
+}
+
+/** The lines that say something: no blank ones, comments, or Python docstrings. */
+function meaningful(name: string, text: string): string[] | null {
+  const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
+  const comment = LINE_COMMENT[ext]
+  if (!comment || text.length > 4000) return null
+  const body = ext === 'py' ? text.replace(/("""|\'\'\')[\s\S]*?\1/g, '') : text
+  return body.split('\n').filter((line) => line.trim() !== '' && !comment.test(line))
+}
+
+/** Nothing but comments, or nothing at all: an `__init__.py` that only marks a package. */
+function isEmpty(name: string, text: string): boolean {
+  if (!/^(__init__\.py|index\.[jt]sx?|mod\.rs|doc\.go)$/i.test(name)) return false
+  const lines = meaningful(name, text)
+  return lines !== null && lines.length === 0
+}
+
+/** Only imports and re-exports, such as an index.ts that gathers a folder. */
+function onlyLinks(name: string, text: string): boolean {
+  const lines = meaningful(name, text)
+  if (!lines || lines.length === 0) return false
+  const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
+  if (ext === 'py') {
+    // Names inside `from x import (` … `)` are part of the import.
+    let inside = false
+    return lines.some((line) => /\bimport\b/.test(line)) && lines.every((line) => {
+      if (inside) {
+        if (/\)\s*$/.test(line)) inside = false
+        return /^[\s\w,()]*$/.test(line)
+      }
+      if (/^\s*from\s+\S+\s+import\s*\(/.test(line)) {
+        inside = !/\)\s*$/.test(line)
+        return true
+      }
+      return /^\s*(from\s+\S+\s+import\s+[\w\s,*]+|import\s+[\w.\s,]+(\s+as\s+\w+)?|__all__\s*=\s*[[(][\w\s,'"]*[\])])\s*$/.test(line)
+    })
+  }
+  const link =
+    ext === 'rs' ? /^\s*(pub(\([\w:]+\))?\s+)?(mod\s+\w+;|use\s+[^;]+;)\s*$/
+    : ext === 'go' ? /^\s*package\s+\w+\s*$/
+    : /^\s*(export\s+(\*|\{[^}]*\}|type\s+\{[^}]*\}|\*\s+as\s+\w+)\s+from\s+['"][^'"]+['"];?|import\s+['"][^'"]+['"];?)\s*$/
+  return lines.every((line) => link.test(line))
+}

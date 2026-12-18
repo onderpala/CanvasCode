@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Outcome } from '../plugins/plugins'
-import type { PageClick } from '../preview/PreviewWindow'
-import { browserAddress, closeTab, hostOf, openTab, updateTab, useBrowser, type Tab } from './browser'
+import { useServers } from '../preview/address'
+import { describePicked, PICK_SCRIPT, readPicked, STOP_SCRIPT } from '../preview/picker'
+import { DEVICES, usePreview, type Device } from '../preview/preview'
+import { activeTab, browserAddress, closeTab, hostOf, openTab, updateTab, useBrowser, type Tab } from './browser'
 
 /** The parts of Electron's <webview> element used here. */
-interface Webview extends HTMLElement {
+export interface Webview extends HTMLElement {
   loadURL: (url: string) => Promise<void>
   reload: () => void
   stop: () => void
@@ -15,11 +17,18 @@ interface Webview extends HTMLElement {
   getURL: () => string
   openDevTools: () => void
   inspectElement: (x: number, y: number) => void
+  executeJavaScript: (code: string) => Promise<unknown>
   cut: () => void
   copy: () => void
   paste: () => void
   selectAll: () => void
-  executeJavaScript: (code: string) => Promise<unknown>
+}
+
+/** A right-click in a page, which Electron reports instead of showing a menu. */
+export interface PageClick {
+  view: Webview
+  /** x and y are in this window, not in the page, also when the page is zoomed along with the canvas. */
+  params: { x: number; y: number; linkURL: string; selectionText: string; isEditable: boolean }
 }
 
 export interface SignInSource {
@@ -39,8 +48,9 @@ export interface BrowserBridge {
 const bridge = () => (window as unknown as { canvas?: { browser?: BrowserBridge } }).canvas?.browser
 
 const views = new Map<number, Webview>()
+const shortUrl = (url: string) => url.replace(/^https?:\/\//, '').replace(/\/$/, '')
 
-/** Links that ask for a new tab, from any page in the browser. */
+/** Links that ask for a new tab, from any page. */
 export function listenForTabs(): () => void {
   return (
     bridge()?.onOpen((value) => {
@@ -50,17 +60,38 @@ export function listenForTabs(): () => void {
   )
 }
 
-/** A web browser of its own, with tabs: for reading up on things, or music while you work. */
-export function BrowserWindow({ onMenu }: { onMenu: (x: number, y: number, click: PageClick) => void }) {
+export const openWebDevTools = () => views.get(useBrowser.getState().active)?.openDevTools()
+
+/** Reload the page shown, if a page has the focus. */
+export function reloadFocusedPage(): boolean {
+  const focused = document.activeElement
+  if (focused?.tagName !== 'WEBVIEW') return false
+  ;(focused as Webview).reload()
+  return true
+}
+
+/**
+ * One window for the web: your dev server next to the code, with Inspect to point
+ * Claude at an element, and any other site in tabs, for reading up or music.
+ */
+export function WebWindow({ claudeOn, onMenu }: { claudeOn: boolean; onMenu: (x: number, y: number, click: PageClick) => void }) {
   const tabs = useBrowser((s) => s.tabs)
   const active = useBrowser((s) => s.active)
-  const tab = tabs.find((t) => t.id === active)!
+  const tab = tabs.find((t) => t.id === active) ?? tabs[0]
+  const device = usePreview((s) => s.device)
+  const picked = usePreview((s) => s.picked)
+  const servers = useServers((s) => s.servers)
   const [typed, setTyped] = useState<string | null>(null)
   const [history, setHistory] = useState({ back: false, forward: false })
   const [importing, setImporting] = useState(false)
+  const [picking, setPicking] = useState(false)
+  const [copied, setCopied] = useState(false)
   const addressRef = useRef<HTMLInputElement | null>(null)
 
-  useEffect(() => setTyped(null), [active])
+  useEffect(() => {
+    setTyped(null)
+    setPicking(false)
+  }, [active])
   useEffect(() => {
     const view = views.get(active)
     setHistory({ back: !!view && safe(() => view.canGoBack()), forward: !!view && safe(() => view.canGoForward()) })
@@ -71,12 +102,31 @@ export function BrowserWindow({ onMenu }: { onMenu: (x: number, y: number, click
     if (!url) return
     setTyped(null)
     const view = views.get(active)
-    if (view && tab.url) void view.loadURL(url).catch(() => {})
-    else updateTab(active, { url, title: hostOf(url) })
+    if (view && tab.url) {
+      updateTab(active, { problem: null })
+      void view.loadURL(url).catch(() => {})
+    } else updateTab(active, { url, title: hostOf(url) })
     addressRef.current?.blur()
   }
 
+  const togglePick = async () => {
+    const view = views.get(active)
+    if (!view) return
+    if (picking) {
+      setPicking(false)
+      void view.executeJavaScript(STOP_SCRIPT).catch(() => {})
+      return
+    }
+    setPicking(true)
+    setCopied(false)
+    const answer = await view.executeJavaScript(PICK_SCRIPT).catch(() => null)
+    setPicking(false)
+    const element = readPicked(answer)
+    if (element) usePreview.setState({ picked: { url: activeTab().url ?? '', element } })
+  }
+
   const view = () => views.get(active)
+  const width = DEVICES[device]
   return (
     <div className="preview browser">
       <div className="browser__tabs" role="tablist">
@@ -117,20 +167,30 @@ export function BrowserWindow({ onMenu }: { onMenu: (x: number, y: number, click
         <input
           ref={addressRef}
           value={typed ?? tab.url ?? ''}
-          placeholder="Search Google or type an address"
+          placeholder="Search Google, or type an address such as localhost:3000"
           aria-label="Address"
           spellCheck={false}
           onChange={(e) => setTyped(e.target.value)}
           onFocus={(e) => e.target.select()}
           onBlur={() => typed === '' && setTyped(null)}
         />
+        <select aria-label="Width" value={device} onChange={(e) => usePreview.setState({ device: e.target.value as Device })}>
+          <option value="fill">Full width</option>
+          <option value="tablet">Tablet</option>
+          <option value="phone">Phone</option>
+        </select>
+        <button type="button" className={`preview__pick${picking ? ' is-active' : ''}`} disabled={!tab.url} onClick={() => void togglePick()}
+          title="Click an element in the page to see its details, and point Claude to it">
+          {picking ? 'Click an element' : 'Inspect'}
+        </button>
         <button type="button" title="Bring in your sign-ins from another browser" onClick={() => setImporting(true)}>Sign-ins</button>
       </form>
 
       <div className="preview__page">
         {tabs.map((t) =>
           t.url ? (
-            <Page key={t.id} tab={t} shown={t.id === active} onMenu={onMenu} onHistory={(back, forward) => t.id === active && setHistory({ back, forward })} />
+            <Page key={t.id} tab={t} shown={t.id === active} width={width} onMenu={onMenu}
+              onHistory={(back, forward) => t.id === active && setHistory({ back, forward })} />
           ) : null,
         )}
         {!tab.url && (
@@ -142,14 +202,55 @@ export function BrowserWindow({ onMenu }: { onMenu: (x: number, y: number, click
                 go(input.value)
               }}
             >
-              <input name="q" autoFocus placeholder="Search Google or type an address" aria-label="Search" spellCheck={false} />
+              <input name="q" autoFocus placeholder="Search Google, or type an address" aria-label="Search" spellCheck={false} />
             </form>
-            <p>Pages here keep playing while the browser is hidden. Your sign-ins stay apart from the web preview.</p>
+            {servers.length > 0 ? (
+              <>
+                <p>Running on this computer:</p>
+                <div className="browser__servers">
+                  {servers.map((server) => (
+                    <button key={server.url} type="button" className="button" onClick={() => go(server.url)}>{shortUrl(server.url)}</button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <p>Start your dev server in a terminal and its address appears here. Pages keep playing while this window is hidden.</p>
+            )}
             <button type="button" className="button" onClick={() => setImporting(true)}>Bring in sign-ins from Brave or Chrome…</button>
+          </div>
+        )}
+        {tab.url && tab.problem && (
+          <div className="preview__problem" role="status">
+            <p>{tab.problem}</p>
+            <button type="button" className="button" onClick={() => go(tab.url!)}>Try again</button>
+            {servers.filter((s) => s.url !== tab.url).map((server) => (
+              <button key={server.url} type="button" className="button" onClick={() => go(server.url)}>Open {shortUrl(server.url)}</button>
+            ))}
           </div>
         )}
         {importing && <ImportSignIns onClose={() => setImporting(false)} onDone={() => views.forEach((v) => safe(() => v.reload()))} />}
       </div>
+
+      {picked && (
+        <div className="preview__picked">
+          <div className="preview__element">
+            <strong title={picked.element.selector}>{picked.element.selector.split(' > ').pop()}</strong>
+            <span>{picked.element.width} × {picked.element.height}</span>
+            <span className="preview__spacer" />
+            <button type="button" className="button" onClick={() => view()?.openDevTools()}>DevTools</button>
+            <button type="button" className="button" onClick={() => void navigator.clipboard.writeText(describePicked(picked.url, picked.element)).then(() => setCopied(true))}>
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+            <button type="button" className="preview__dismiss" aria-label="Forget this element" onClick={() => usePreview.setState({ picked: null })}>×</button>
+          </div>
+          <dl>
+            {Object.entries(picked.element.styles).map(([key, value]) => (
+              <div key={key}><dt>{key}</dt><dd title={value}>{value}</dd></div>
+            ))}
+          </dl>
+          {claudeOn && <p>Goes with your next messages to Claude until you remove it.</p>}
+        </div>
+      )}
     </div>
   )
 }
@@ -162,7 +263,13 @@ function safe<T>(read: () => T): T | false {
   }
 }
 
-function Page({ tab, shown, onMenu, onHistory }: { tab: Tab; shown: boolean; onMenu: (x: number, y: number, click: PageClick) => void; onHistory: (back: boolean, forward: boolean) => void }) {
+function Page({ tab, shown, width, onMenu, onHistory }: {
+  tab: Tab
+  shown: boolean
+  width: number
+  onMenu: (x: number, y: number, click: PageClick) => void
+  onHistory: (back: boolean, forward: boolean) => void
+}) {
   const ref = useRef<Webview | null>(null)
   const callbacks = useRef({ onMenu, onHistory })
   callbacks.current = { onMenu, onHistory }
@@ -185,6 +292,17 @@ function Page({ tab, shown, onMenu, onHistory }: { tab: Tab; shown: boolean; onM
     const offs = [
       on('did-start-loading', () => updateTab(tab.id, { loading: true })),
       on('did-stop-loading', () => updateTab(tab.id, { loading: false })),
+      on('did-start-navigation', (event) => {
+        if (event.isMainFrame !== false && !event.isInPlace) updateTab(tab.id, { problem: null })
+      }),
+      on('did-fail-load', (event) => {
+        // -3: replaced by another load before it was done.
+        if (event.isMainFrame === false || event.errorCode === -3) return
+        updateTab(tab.id, {
+          problem: event.errorCode === -102 ? 'Nothing answers at this address. Is the server running?' : `The page did not load: ${String(event.errorDescription)}`,
+        })
+      }),
+      on('render-process-gone', () => updateTab(tab.id, { problem: 'The page has crashed.' })),
       on('page-title-updated', (event) => updateTab(tab.id, { title: String(event.title) })),
       on('media-started-playing', () => updateTab(tab.id, { audible: true })),
       on('media-paused', () => updateTab(tab.id, { audible: false })),
@@ -201,12 +319,18 @@ function Page({ tab, shown, onMenu, onHistory }: { tab: Tab; shown: boolean; onM
     }
   }, [tab.id])
 
+  // Asked from outside, such as a terminal's server address.
+  useEffect(() => {
+    if (tab.request) void ref.current?.loadURL(tab.request.url).catch(() => {})
+  }, [tab.request])
+
   return (
     <webview
       ref={ref as React.Ref<HTMLWebViewElement>}
       src={start}
       partition="persist:browser"
       className={shown ? undefined : 'is-behind'}
+      style={width ? { width, maxWidth: '100%', left: `max(0px, calc(50% - ${width / 2}px))` } : undefined}
       {...({ allowpopups: 'true' } as object)}
     />
   )

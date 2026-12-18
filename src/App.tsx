@@ -26,6 +26,9 @@ import { LodController } from './canvas/LodController'
 import { OverlayLayer } from './canvas/OverlayLayer'
 import { Stats } from './ui/Stats'
 import { AppMenuBar } from './ui/AppMenuBar'
+import { HiddenMenu } from './ui/HiddenMenu'
+import { ViewsMenu } from './ui/ViewsMenu'
+import { freshName, setViews, useViews } from './canvas/views'
 import { Explorer, utf8Length, type ExplorerFile, type NameEdit } from './ui/Explorer'
 import { PluginsPanel, type PluginActions } from './ui/PluginsPanel'
 import { ShortcutsModal } from './ui/ShortcutsModal'
@@ -46,7 +49,7 @@ import {
 } from './ui/contextMenus'
 import { generateNodes } from './sample/generate'
 import { selectGpu, useApp, type FolderColors, type Preferences } from './store'
-import { readSession, tidyNumber, withoutView, writeSession, type CanvasSession } from './canvas/session'
+import { MOST_VIEWS, readSession, tidyNumber, withoutView, writeSession, type CanvasSession, type SavedView } from './canvas/session'
 import { toPx } from './canvas/fontSize'
 import { editorPool } from './canvas/editorPool'
 import { peekModel, modelText, disposeUnreferenced, isModified, pathOfModel, resetModels } from './canvas/models'
@@ -82,19 +85,18 @@ import { claudeTerminal, noteDiskChange, resetClaude, stopClaude, useClaude, typ
 import { CanvasPanels, type PanelView } from './panels/CanvasPanels'
 import { around, besideBoard, settle as settlePanelsBeside } from './panels/geometry'
 import {
-  activatePanel, addTerminal, canvasPanels, CLAUDE_PANEL, dropTerminals, front, getPanel, needPluginPanel, pluginPanel, PREVIEW_PANEL, BROWSER_PANEL, raisePanel,
+  activatePanel, addTerminal, canvasPanels, CLAUDE_PANEL, dropTerminals, front, getPanel, needPluginPanel, pluginPanel, PREVIEW_PANEL, raisePanel,
   removePanel, updatePanel, usePanels, WIDE_DOCK, type Panel,
 } from './panels/panels'
 import { describePicked } from './preview/picker'
 import { openInPreview, usePreview } from './preview/preview'
-import { PreviewWindow, reloadFocusedPreview } from './preview/PreviewWindow'
-import { BrowserWindow, listenForTabs } from './browser/BrowserWindow'
+import { listenForTabs, reloadFocusedPage, WebWindow } from './browser/WebWindow'
 import { ChangeTray } from './changes/ChangeTray'
 import { endTerminal, terminalView } from './terminal/terminals'
 import { ServerButton, TerminalWindow } from './terminal/TerminalWindow'
 import { findSuggestions, ignoredPaths, openProject, remember, useIgnore } from './ignore/ignore'
 import { IgnoreDialog } from './ignore/IgnoreDialog'
-import { ignore, keep, learnHidden, learnShown, learnUsed, moved as movedInMemory } from './ignore/learn'
+import { ignore, keep, learnHidden, learnSeen, learnShown, learnUsed, moved as movedInMemory } from './ignore/learn'
 import { emit, noteEdit, runCommand, setPluginBoard } from './plugins/host'
 import { CreateDialog, InstallDialog } from './plugins/PluginDialogs'
 import { PluginFrame, PluginScripts } from './plugins/PluginFrame'
@@ -129,7 +131,7 @@ interface CanvasBridge {
     changes: Array<{ path: string; content: string | null; mtimeMs: number | null }>,
   ) => Promise<string | null | undefined>
   saveSession: (root: string, text: string, wait: boolean) => void
-  sync: () => Promise<Outcome<{ up: number; down: number; skipped: number; canvas: string | null } | null>>
+  sync: () => Promise<Outcome<{ up: number; down: number; skipped: number; canvas: string | null; verified: boolean; differ: number; repo: string } | null>>
   files: FilesBridge
   git: GitBridge
   github: GitHubBridge
@@ -184,14 +186,14 @@ const GIT_PLACEMENT: Placement = {
   x: 24, y: 24, fromRight: false, fromBottom: false, width: GIT_WIDTH, height: 560, dock: 'left',
 }
 const GIT_ACCENT = '#8b9ab4'
-const PANEL_PLUGINS = { claude: 'claude-code', terminal: 'terminal', preview: 'web-preview', browser: 'web-browser' } as const
+const PANEL_PLUGINS = { claude: 'claude-code', terminal: 'terminal', preview: 'web-preview' } as const
 /** Following Claude's edits pauses this long after the user moves the canvas. */
 const FOLLOW_PAUSE_MS = 4000
 /** Longer than the move to a card, and the wait for its editor. */
 const REVEAL_DELAY_MS = 700
 /** The canvas is kept in its folder once nothing has changed for this long. */
 const SESSION_DELAY_MS = 700
-const SAVED_PANEL = /^(claude|preview|browser|plugin:.+)$/
+const SAVED_PANEL = /^(claude|preview|plugin:.+)$/
 const CHANGE_ACCENT = '#f0a23a'
 
 /** Files that are in the project but not on the canvas. */
@@ -350,6 +352,8 @@ export default function App() {
   const filesRef = useRef(explorerFiles)
   filesRef.current = explorerFiles
   const [rules, setRules] = useState<HideRules>(NO_RULES)
+  const [hiddenMenu, setHiddenMenu] = useState(false)
+  const [viewsMenu, setViewsMenu] = useState(false)
   const rulesRef = useRef(rules)
   rulesRef.current = rules
   // Files attached to the screen are off the canvas too, but not hidden.
@@ -544,6 +548,27 @@ export default function App() {
     return () => window.clearTimeout(timer)
   }, [ignoreOn, ignoreMemory, ignoreAsked, explorerFiles, off, ignorePaths])
 
+  // Files read on the canvas, without being opened, are in use too: their folders are not suggested as unused.
+  useEffect(() => {
+    let timer: number | undefined
+    const unsubscribe = useApp.subscribe((s, prev) => {
+      if (s.tierById === prev.tierById) return
+      window.clearTimeout(timer)
+      // Only what stays on screen for a moment, not what flies by while zooming.
+      timer = window.setTimeout(() => {
+        const { tierById } = useApp.getState()
+        const ids = new Set(Object.entries(tierById).filter(([, tier]) => tier !== 'block').map(([id]) => id))
+        if (ids.size === 0) return
+        const paths = filesRef.current.filter((f) => ids.has(f.id)).map(pathInside)
+        remember((memory, root) => learnSeen(memory, root, paths))
+      }, 2000)
+    })
+    return () => {
+      window.clearTimeout(timer)
+      unsubscribe()
+    }
+  }, [])
+
   const ignoreWasOn = useRef(ignoreOn)
   useEffect(() => {
     if (ignoreWasOn.current === ignoreOn) return
@@ -610,7 +635,7 @@ export default function App() {
         return source && target ? [{ id: `link-${i}`, source, target }] : []
       }) as never[])
       for (const [id, { open, ...panel }] of Object.entries(session.panels)) {
-        if (id === CLAUDE_PANEL || id === PREVIEW_PANEL || id === BROWSER_PANEL) updatePanel(id, panel)
+        if (id === CLAUDE_PANEL || id === PREVIEW_PANEL) updatePanel(id, panel)
         const plugin = usePlugins.getState().installed.find((p) => pluginPanel(p.id) === id)
         if (plugin?.panel) updatePanel(needPluginPanel(plugin), { ...panel, open })
       }
@@ -642,12 +667,27 @@ export default function App() {
   /** How things were before they were arranged, to go back to on unlocking. */
   const lockRef = useRef<{ viewport: { x: number; y: number; zoom: number }; cards: Map<string, Rect & { id: string }>; panels: Map<string, Rect> } | null>(null)
 
+  /** The point of the canvas in the middle of the clear view, and the zoom. */
+  const lookingAt = useCallback((): CanvasSession['view'] => {
+    const inst = flowRef.current
+    const canvas = document.querySelector('.canvas-wrap')?.getBoundingClientRect()
+    if (!inst || !canvas) return null
+    const { x, y, zoom } = inst.getViewport()
+    const clear = clearView()
+    return {
+      x: tidyNumber((clear.x - canvas.x + clear.width / 2 - x) / zoom),
+      y: tidyNumber((clear.y - canvas.y + clear.height / 2 - y) / zoom),
+      zoom: Math.round(zoom * 1e6) / 1e6,
+    }
+  }, [])
+
   const takeSession = useCallback((): CanvasSession => {
     const { name, absent } = sessionRef.current!
     const paths = new Map(nodesRef.current.map((n) => [n.id, pathInside(toRef(n))]))
     const { unplaced } = layoutRef.current
     const session: CanvasSession = {
       version: 1, view: null, cards: Object.fromEntries(absent), rules: {}, attached: [], fonts: {}, folders: [], links: [], panels: {},
+      views: useViews.getState().views,
     }
     const { fontSizes } = useApp.getState()
     // While locked, things are kept where they were before being arranged.
@@ -675,19 +715,9 @@ export default function App() {
     for (const { id, open, onCanvas, placed, rect, placement } of usePanels.getState().panels) {
       if (SAVED_PANEL.test(id)) session.panels[id] = { open, onCanvas, placed: !!placed, rect: lockRef.current?.panels.get(id) ?? rect, placement }
     }
-    const inst = flowRef.current
-    const canvas = document.querySelector('.canvas-wrap')?.getBoundingClientRect()
-    if (inst && canvas) {
-      const { x, y, zoom } = inst.getViewport()
-      const clear = clearView()
-      session.view = {
-        x: tidyNumber((clear.x - canvas.x + clear.width / 2 - x) / zoom),
-        y: tidyNumber((clear.y - canvas.y + clear.height / 2 - y) / zoom),
-        zoom: Math.round(zoom * 1e6) / 1e6,
-      }
-    }
+    session.view = lookingAt()
     return session
-  }, [])
+  }, [lookingAt])
 
   const keepSession = useCallback(
     (wait: boolean) => {
@@ -726,7 +756,8 @@ export default function App() {
   }, [flushSession])
   const fontSizes = useApp((s) => s.fontSizes)
   const allPanels = usePanels((s) => s.panels)
-  useEffect(keepSoon, [nodes, rules, attached, edges, emptyFolders, fontSizes, allPanels, keepSoon])
+  const savedViews = useViews((s) => s.views)
+  useEffect(keepSoon, [nodes, rules, attached, edges, emptyFolders, fontSizes, allPanels, savedViews, keepSoon])
 
   const showFolder = useCallback(
     (opened: OpenedFolder) => {
@@ -752,6 +783,7 @@ export default function App() {
       setEmptyFolders([opened.name, ...opened.emptyFolders])
       const ignoring = !!useApp.getState().plugins['auto-ignore']
       const session = readSession(opened.session)
+      setViews(session?.views ?? [])
       const insideOf = (node: FileNodeType) => pathInside(toRef(node))
       const known = new Set(board.map(insideOf))
       const cards = session?.cards ?? {}
@@ -784,6 +816,7 @@ export default function App() {
       const kept = sessionRef.current
       const session = readSession(text)
       if (!kept || !session) return
+      setViews(session.views)
       lockRef.current = null
       useApp.getState().setCanvasLocked(false)
       const board = nodesRef.current.map((n) => ({ ...n, position: { ...n.position } }))
@@ -813,13 +846,15 @@ export default function App() {
     const result = await window.canvas.sync()
     if (!result.ok) return notify(`Not synced: ${result.message}`)
     if (!result.value) return notify(null)
-    const { up, down, skipped, canvas } = result.value
+    const { up, down, skipped, canvas, verified, differ, repo } = result.value
     if (canvas) applySessionText(canvas)
     const parts = [
-      up === 0 && down === 0 ? 'Everything was already the same here and on GitHub.' : `${up} sent, ${down} brought back.`,
-      canvas ? 'The canvas is now as you left it on your other computer.' : '',
-      down > 0 ? 'Chats brought back are in Claude Code’s /resume list.' : '',
-      skipped > 0 ? `${skipped} chat${skipped === 1 ? ' is' : 's are'} too large for GitHub and stayed here.` : '',
+      up === 0 && down === 0 ? `This computer and ${repo} already had the same.` : `Sent to ${repo}: ${up}. Brought here: ${down}.`,
+      up > 0 && (verified ? 'GitHub has it now.' : 'GitHub did not confirm what was sent; try again.'),
+      canvas && 'The canvas is now as you left it on your other computer.',
+      down > 0 && 'Chats brought here are in Claude Code’s /resume list.',
+      differ > 0 && `${differ} chat${differ === 1 ? '' : 's'} went on differently on two computers and stayed as they are.`,
+      skipped > 0 && `${skipped} chat${skipped === 1 ? ' is' : 's are'} too large for GitHub and stayed here.`,
     ]
     notify(parts.filter(Boolean).join(' '))
   }, [flushSession, applySessionText])
@@ -1073,6 +1108,87 @@ export default function App() {
     centreOn(inst, box.x + box.width / 2, box.y + box.height / 2, Math.min(MAX_ZOOM, (view.width / box.width) * 0.98), 300, true)
   }, [setNodes, visibleNow])
 
+  /** What is in view now, to be saved: cards and windows mostly inside it. */
+  const inViewNow = useCallback(() => {
+    const inst = flowRef.current
+    if (!inst) return []
+    const view = clearView()
+    const topLeft = inst.screenToFlowPosition({ x: view.x, y: view.y }, { snapToGrid: false })
+    const bottomRight = inst.screenToFlowPosition({ x: view.right, y: view.bottom }, { snapToGrid: false })
+    const seen = { x: topLeft.x, y: topLeft.y, width: bottomRight.x - topLeft.x, height: bottomRight.y - topLeft.y }
+    return [
+      ...visibleNow().map((n) => ({ id: `card:${n.id}`, x: n.position.x, y: n.position.y, width: n.data.width, height: n.data.height })),
+      ...canvasPanels().map((p) => ({ id: `panel:${p.id}`, ...p.rect })),
+    ].filter((item) => shareInside(item, seen) > 0.3)
+  }, [visibleNow])
+
+  /** Keep what is in view as a view of its own, or over saved view `index`. */
+  const saveView = useCallback((index?: number) => {
+    const where = lookingAt()
+    const { views } = useViews.getState()
+    const { notify } = useApp.getState()
+    if (!where) return
+    if (index === undefined && views.length >= MOST_VIEWS) return notify(`There are ${MOST_VIEWS} saved views already. Delete one, or save over one.`)
+    const paths = new Map(nodesRef.current.map((n) => [n.id, pathInside(toRef(n))]))
+    const saved: SavedView = { name: index === undefined ? freshName(views) : views[index].name, view: where, cards: {}, panels: {} }
+    for (const item of inViewNow()) {
+      const at = item.id.indexOf(':')
+      const [kind, id] = [item.id.slice(0, at), item.id.slice(at + 1)]
+      const rect: [number, number, number, number] = [tidyNumber(item.x), tidyNumber(item.y), Math.round(item.width), Math.round(item.height)]
+      if (kind === 'card' && paths.has(id)) saved.cards[paths.get(id)!] = rect
+      if (kind === 'panel' && SAVED_PANEL.test(id)) saved.panels[id] = { x: rect[0], y: rect[1], width: rect[2], height: rect[3] }
+    }
+    if (Object.keys(saved.cards).length + Object.keys(saved.panels).length === 0) return notify('Nothing is in view to save.')
+    setViews(index === undefined ? [...views, saved] : views.map((v, i) => (i === index ? saved : v)))
+    const number = index === undefined ? views.length + 1 : index + 1
+    notify(`Saved as “${saved.name}”. Alt+${number} brings it back.`)
+  }, [lookingAt, inViewNow])
+
+  /**
+   * Go to a saved view: the canvas locks, its cards and windows go where they
+   * were saved, and anything another view moved goes back. Unlocking puts all back.
+   */
+  const showView = useCallback((index: number) => {
+    const inst = flowRef.current
+    const saved = useViews.getState().views[index]
+    const store = useApp.getState()
+    if (!inst || !saved) return
+    if (!store.canvasLocked || !lockRef.current) {
+      lockRef.current = { viewport: inst.getViewport(), cards: new Map(), panels: new Map() }
+      store.setCanvasLocked(true)
+    }
+    const lock = lockRef.current
+    const byPath = new Map(nodesRef.current.map((n) => [pathInside(toRef(n)), n.id]))
+    const cards = new Map<string, Rect>()
+    for (const [path, [x, y, width, height]] of Object.entries(saved.cards)) {
+      const id = byPath.get(path)
+      if (id) cards.set(id, { x, y, width, height })
+    }
+    // Shown again if it was hidden since: it is part of the view.
+    const shown = nodesRef.current.filter((n) => cards.has(n.id) && offRef.current.has(n.id) && !attachedRef.current.some((a) => a.id === n.id))
+    if (shown.length > 0) setHidden(shown.map((n): Target => ({ kind: 'file', file: toRef(n) })), false)
+    nodesRef.current = nodesRef.current.map((n) => {
+      const rect = cards.get(n.id)
+      if (rect) {
+        if (!lock.cards.has(n.id)) lock.cards.set(n.id, { id: n.id, x: n.position.x, y: n.position.y, width: n.data.width, height: n.data.height })
+        return { ...withSize(n, rect), position: { x: rect.x, y: rect.y } }
+      }
+      const was = lock.cards.get(n.id)
+      return was ? { ...withSize(n, was), position: { x: was.x, y: was.y } } : n
+    })
+    setNodes(nodesRef.current)
+    for (const panel of usePanels.getState().panels) {
+      const rect = saved.panels[panel.id]
+      if (rect) {
+        if (!lock.panels.has(panel.id)) lock.panels.set(panel.id, panel.rect)
+        updatePanel(panel.id, panel.onCanvas && panel.open ? { rect } : { rect, open: true, onCanvas: true, placed: true })
+      } else if (lock.panels.has(panel.id)) updatePanel(panel.id, { rect: lock.panels.get(panel.id)! })
+    }
+    centreOn(inst, saved.view.x, saved.view.y, saved.view.zoom, 300, true)
+    const missing = Object.keys(saved.cards).length - cards.size
+    if (missing > 0) store.notify(`${missing} file${missing === 1 ? ' of this view is' : 's of this view are'} not in the folder any more.`)
+  }, [setNodes, setHidden])
+
   const setLocked = useCallback((locked: boolean) => {
     const inst = flowRef.current
     const store = useApp.getState()
@@ -1124,7 +1240,7 @@ export default function App() {
 
   /** Put a panel in front of the user, wherever it is. */
   const showPanel = useCallback((id: string) => {
-    updatePanel(id, { open: true, ...(id === BROWSER_PANEL ? { kept: true } : {}) })
+    updatePanel(id, { open: true, ...(id === PREVIEW_PANEL ? { kept: true } : {}) })
     const panel = getPanel(id)
     const inst = flowRef.current
     if (!panel) return
@@ -1593,6 +1709,10 @@ export default function App() {
         openPluginPanel(action.slice('plugin-panel:'.length))
         return
       }
+      if (action.startsWith('view:')) {
+        showView(Number(action.slice('view:'.length)) - 1)
+        return
+      }
       if (action.startsWith('pref:')) {
         const [key, value] = action.slice('pref:'.length).split(':') as [keyof Preferences, string | undefined]
         if (key === 'folderColors') store.setPreference('folderColors', value as FolderColors)
@@ -1654,6 +1774,9 @@ export default function App() {
         case 'show-hidden':
           applyRules(NO_RULES)
           break
+        case 'hidden-menu':
+          setHiddenMenu((open) => !open)
+          break
         case 'quit':
           window.close()
           break
@@ -1678,11 +1801,8 @@ export default function App() {
         case 'toggle-preview':
           if (window.canvas && store.plugins['web-preview']) togglePanel(PREVIEW_PANEL)
           break
-        case 'toggle-browser':
-          if (window.canvas && store.plugins['web-browser']) togglePanel(BROWSER_PANEL)
-          break
         case 'reload':
-          if (!reloadFocusedPreview()) window.location.reload()
+          if (!reloadFocusedPage()) window.location.reload()
           break
         case 'toggle-plugins':
           store.togglePluginsPanel()
@@ -1698,6 +1818,12 @@ export default function App() {
           break
         case 'toggle-lock':
           setLocked(!store.canvasLocked)
+          break
+        case 'save-view':
+          saveView()
+          break
+        case 'views-menu':
+          setViewsMenu((open) => !open)
           break
         case 'arrange-view':
           if (!store.canvasLocked) {
@@ -1883,6 +2009,19 @@ export default function App() {
         runAction('toggle-claude')
         return
       }
+      if (e.altKey && !mod && /^Digit[1-9]$/.test(e.code) && useViews.getState().views.length > 0) {
+        const index = Number(e.code.slice(5)) - 1
+        if (index < useViews.getState().views.length) {
+          e.preventDefault()
+          runAction(`view:${index + 1}`)
+          return
+        }
+      }
+      if (mod && e.shiftKey && key === 'h') {
+        e.preventDefault()
+        runAction('hidden-menu')
+        return
+      }
       if (mod && key === 'b') {
         e.preventDefault()
         runAction('toggle-explorer')
@@ -2000,9 +2139,7 @@ export default function App() {
           content: <TerminalWindow id={panel.number!} onCanvas={panel.onCanvas} />,
         }
       case 'preview':
-        return { content: <PreviewWindow claudeOn={!!plugins['claude-code']} onMenu={(x, y, click) => setMenu({ x, y, groups: [...pageMenu(click), ...panelMenu(panel, panelOps())] })} /> }
-      case 'browser':
-        return { content: <BrowserWindow onMenu={(x, y, click) => setMenu({ x, y, groups: [...pageMenu(click), ...panelMenu(panel, panelOps())] })} /> }
+        return { content: <WebWindow claudeOn={!!plugins['claude-code']} onMenu={(x, y, click) => setMenu({ x, y, groups: [...pageMenu(click), ...panelMenu(panel, panelOps())] })} /> }
       case 'plugin': {
         const plugin = installedPlugins.find((p) => p.id === panel.plugin)!
         return { content: <PluginFrame key={plugin.revision} plugin={plugin} page="panel" /> }
@@ -2033,7 +2170,7 @@ export default function App() {
 
   return (
     <div className="app" onContextMenu={onContextMenu}>
-      <AppMenuBar onAction={runAction} selectedCount={selected.length} hiddenCount={hidden.size} claudeOpen={claudeOpen} terminalOpen={shownPanels.some((p) => p.kind === 'terminal')} previewOpen={shownPanels.some((p) => p.kind === 'preview')} browserOpen={shownPanels.some((p) => p.kind === 'browser')} gitOpen={gitWindow.open} folderOpen={folder !== null} />
+      <AppMenuBar onAction={runAction} selectedCount={selected.length} hiddenCount={hidden.size} claudeOpen={claudeOpen} terminalOpen={shownPanels.some((p) => p.kind === 'terminal')} previewOpen={shownPanels.some((p) => p.kind === 'preview')} gitOpen={gitWindow.open} folderOpen={folder !== null} />
       <div className="app__body">
           <div className={`canvas-wrap${gpuOn ? ' gpu-canvas' : ''}`} onPointerMove={onCanvasPointerMove} onPointerDownCapture={pauseFollowing} onWheelCapture={pauseFollowing}>
             <NodeActionsContext.Provider value={nodeActions}>
@@ -2107,6 +2244,30 @@ export default function App() {
                   Show all files
                 </button>
               </div>
+            )}
+            {viewsMenu && folder !== null && (
+              <ViewsMenu
+                anchor={document.querySelector<HTMLElement>('.menubar__views') ?? document.querySelector<HTMLElement>('.menubar__toggles') ?? document.body}
+                onShow={(index) => {
+                  showView(index)
+                  setViewsMenu(false)
+                }}
+                onSave={saveView}
+                onClose={() => setViewsMenu(false)}
+              />
+            )}
+            {hiddenMenu && folder !== null && (
+              <HiddenMenu
+                files={explorerFiles}
+                hidden={hidden}
+                anchor={document.querySelector<HTMLElement>('.menubar__hidden') ?? document.querySelector<HTMLElement>('.menubar__toggles') ?? document.body}
+                onSet={setHidden}
+                onShowAll={() => {
+                  runAction('show-hidden')
+                  setHiddenMenu(false)
+                }}
+                onClose={() => setHiddenMenu(false)}
+              />
             )}
             {notice && (
               <div className="notice" role="status">

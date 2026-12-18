@@ -10,7 +10,7 @@ test.after(() => server.close())
 const { readManifest, pluginId, needs } = await server.ssrLoadModule('/src/plugins/manifest.ts')
 const { Plugins } = await server.ssrLoadModule('/electron/plugins.ts')
 const learn = await server.ssrLoadModule('/src/ignore/learn.ts')
-const { noiseInName, noiseInText } = await server.ssrLoadModule('/src/ignore/noise.ts')
+const { maybeNoise, noiseInName, noiseInText } = await server.ssrLoadModule('/src/ignore/noise.ts')
 const { toHtml } = await server.ssrLoadModule('/examples/plugins/markdown-preview/markdown.js')
 
 const manifest = (extra) => JSON.stringify({ id: 'a', api: 1, main: 'main.js', ...extra })
@@ -108,6 +108,35 @@ test('noise is told from code', () => {
   assert.ok(noiseInText('a.json', ' '.repeat(100_001)))
 })
 
+test('files that only point elsewhere are suggested, and are never left off without asking', () => {
+  const cases = {
+    'pkg/__init__.py': ['', 'Empty files'],
+    'pkg/sub/__init__.py': ['"""The package."""\n# nothing\n', 'Empty files'],
+    'pkg/api/__init__.py': ['from .a import A\nfrom .b import (\n    B,\n    C,\n)\n__all__ = ["A", "B"]\n', 'Only point to other files'],
+    'src/ui/index.ts': ["export * from './a'\nexport { b, c } from './b'\nexport type { T } from './t'\n", 'Only point to other files'],
+    'src/lib/mod.rs': ['pub mod a;\nmod b;\npub use a::X;\n', 'Only point to other files'],
+    'cmd/doc.go': ['// Package cmd does things.\npackage cmd\n', 'Only point to other files'],
+    'src/vite-env.d.ts': ['/// <reference types="vite/client" />\n', 'Type stubs'],
+    'stubs/x.pyi': ['def f() -> int: ...\n', 'Type stubs'],
+    'app/migrations/0001_initial.py': ['class Migration: pass\n', 'Database migrations'],
+    'db/alembic/versions/abc.py': ['x = 1\n', 'Database migrations'],
+    'tests/fixtures/user.json': ['{}', 'Test data'],
+    'src/__mocks__/fs.ts': ['export {}', 'Test mocks'],
+  }
+  for (const [path, [text, reason]] of Object.entries(cases)) assert.equal(maybeNoise(path, text), reason, path)
+  const code = {
+    'pkg/__init__.py': 'from .a import A\n\ndef helper():\n    return A()\n',
+    'src/index.ts': "export * from './a'\nexport const VERSION = 2\n",
+    'src/mod.rs': 'pub mod a;\npub fn run() {}\n',
+    'src/types.d.ts': 'declare const x: number',
+    'src/app.py': '',
+    'src/fixture.ts': 'export {}',
+  }
+  for (const [path, text] of Object.entries(code)) assert.equal(maybeNoise(path, text), null, path)
+  const groups = learn.suggest(open(), '/p', [file('pkg/__init__.py', ''), file('pkg/a.py')], new Set())
+  assert.deepEqual(groups.map((g) => [g.reason, g.paths, g.sure]), [['Empty files', ['pkg/__init__.py'], false]])
+})
+
 test('ignoring learns from what is hidden, shown and opened', () => {
   const files = [file('src/app.ts'), file('src/app.test.ts'), file('lib/b.test.ts'), file('package-lock.json')]
   let memory = open()
@@ -140,6 +169,11 @@ test('folders no one opens are suggested after enough visits, and never without 
   const groups = learn.suggest(memory, '/p', files, new Set())
   assert.deepEqual(groups.map((g) => [g.paths.length, g.sure]), [[6, false]])
   assert.equal(learn.visit(memory, '/p', 6e8 + 1000).projects['/p'].visits, 6)
+  // Read on the canvas without being opened: in use.
+  assert.deepEqual(learn.suggest(learn.learnSeen(memory, '/p', ['old/deep/b1.ts']), '/p', files, new Set()), [])
+  // Never more than about a third of the board at once.
+  const more = files.concat([...Array(10).keys()].map((i) => file(`old/deep/c${i}.ts`)))
+  assert.deepEqual(learn.suggest(memory, '/p', more, new Set()), [])
 })
 
 test('an answer from Claude only ever names files that exist', () => {

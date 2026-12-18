@@ -9,7 +9,7 @@ import { GitHub } from './github'
 import { Plugins } from './plugins'
 import { BROWSER_PARTITION, guardPreview } from './preview'
 import { findSignIns, readSignIns } from './signins'
-import { SYNC_REPO, syncProject } from './sync'
+import { applySync, backupFolder, planSync, SYNC_REPO } from './sync'
 import { homeFolder, ShellSession } from './shell'
 import { MAX_FILES, Workspace, type Entry, type LoadedFile, type OpenedFolder } from './workspace'
 
@@ -376,27 +376,38 @@ answer('sync:run', async (event) => {
   if (!root) throw new Error('Open a folder first.')
   const state = await github.current()
   if (!state.account) throw new Error('Sign in to GitHub first: Git panel, or File → Open from GitHub.')
-  const clone = path.join(app.getPath('userData'), 'sync')
-  const known = await fs.stat(path.join(clone, '.git')).then(() => true, () => false)
-  if (!known) {
-    const { response } = await dialog.showMessageBox(win, {
-      type: 'question',
-      message: `Keep your Claude Code chats and canvases in ${state.account.login}/${SYNC_REPO}?`,
-      detail:
-        'CanvasCode makes that repository on GitHub if it is not there, private, so only your account can see it. ' +
-        'Each sync copies the chats of the open folder and its canvas there, and brings back what your other computers put there.\n\n' +
-        'Chats can hold the contents of your files and anything you pasted into them, such as keys. A repository that is public is never written to.',
-      buttons: ['Sync', 'Cancel'],
-      defaultId: 0,
-      cancelId: 1,
-    })
-    if (response !== 0) return null
-  }
+  const login = state.account.login
   const repo = await github.privateRepo(SYNC_REPO, 'Claude Code chats and canvases, kept by CanvasCode. Keep this private.')
-  if (!repo) throw new Error(`${state.account.login}/${SYNC_REPO} is public, so nothing was sent. Make it private on GitHub, or delete it.`)
+  if (!repo) throw new Error(`${login}/${SYNC_REPO} is public, so nothing was sent. Make it private on GitHub, or delete it.`)
   const access = await github.access()
+  const place = { clone: path.join(app.getPath('userData'), 'sync'), url: repo.url, access }
   const remote = await runGit(['remote', 'get-url', 'origin'], { cwd: root }).then((out) => out.toString().trim(), () => null)
-  return syncProject({ clone, url: repo.url, access }, root, remote, access.identity ?? { name: repo.login, email: `${repo.login}@users.noreply.github.com` })
+  const plan = await planSync(place, root, remote)
+
+  const chats = (n: number) => `${n} chat${n === 1 ? '' : 's'}`
+  const size = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)
+  const sending = [plan.send.length > 0 && `${chats(plan.send.length)} (${size(plan.sendBytes)})`, plan.canvas === 'send' && 'the canvas'].filter(Boolean)
+  const bringing = [plan.bring.length > 0 && `${chats(plan.bring.length)} (${size(plan.bringBytes)})`, plan.canvas === 'bring' && 'the canvas'].filter(Boolean)
+  if (sending.length === 0 && bringing.length === 0) {
+    return { up: 0, down: 0, skipped: plan.tooLarge.length, canvas: null, verified: true, differ: plan.differ.length, repo: `${login}/${SYNC_REPO}` }
+  }
+  const lines = [
+    `Send from this computer to GitHub: ${sending.length > 0 ? sending.join(' and ') : 'nothing'}.`,
+    `Bring from GitHub to this computer: ${bringing.length > 0 ? bringing.join(' and ') : 'nothing'}.`,
+    ...(plan.differ.length > 0 ? [`Left as they are: ${chats(plan.differ.length)} that went on differently on two computers.`] : []),
+    ...(plan.tooLarge.length > 0 ? [`Kept here only: ${chats(plan.tooLarge.length)} too large for GitHub.`] : []),
+    '',
+    'Nothing is deleted, here or on GitHub. A chat is only replaced by a longer copy of itself, and the copy it replaces is kept first in ' +
+      `${backupFolder()}.`,
+    ...(repo.created ? ['', `${login}/${SYNC_REPO} was just made on GitHub, private: only your account can see it. Chats can hold the contents of your files and anything you pasted, such as keys.`] : []),
+  ]
+  const buttons = bringing.length > 0 && sending.length > 0 ? ['Send and Bring', 'Only Send', 'Cancel'] : bringing.length > 0 ? ['Bring', 'Cancel'] : ['Send', 'Cancel']
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'question', message: `Sync with ${login}/${SYNC_REPO}?`, detail: lines.join('\n'), buttons, defaultId: 0, cancelId: buttons.length - 1,
+  })
+  if (response === buttons.length - 1) return null
+  const result = await applySync(place, root, plan, buttons[response] === 'Only Send', access.identity ?? { name: login, email: `${login}@users.noreply.github.com` })
+  return { ...result, differ: plan.differ.length, repo: `${login}/${SYNC_REPO}` }
 })
 
 answer('github:state', () => github.current())
@@ -671,8 +682,7 @@ function buildMenu(win: BrowserWindow): void {
         { label: 'Claude Code', accelerator: 'CmdOrCtrl+J', click: sendAction(win, 'toggle-claude') },
         { label: 'Terminal', accelerator: 'CmdOrCtrl+T', click: sendAction(win, 'toggle-terminal') },
         { label: 'New Terminal', accelerator: 'CmdOrCtrl+Shift+T', click: sendAction(win, 'new-terminal') },
-        { label: 'Web Preview', accelerator: 'CmdOrCtrl+Shift+B', click: sendAction(win, 'toggle-preview') },
-        { label: 'Browser', accelerator: 'CmdOrCtrl+Shift+O', click: sendAction(win, 'toggle-browser') },
+        { label: 'Web', accelerator: 'CmdOrCtrl+Shift+B', click: sendAction(win, 'toggle-preview') },
         { label: 'Lock Canvas', accelerator: 'CmdOrCtrl+Shift+K', click: sendAction(win, 'toggle-lock') },
         {
           label: 'Plugins',
@@ -709,6 +719,7 @@ function buildMenu(win: BrowserWindow): void {
       submenu: [
         { label: 'Hide Selected Files', click: sendAction(win, 'hide-selected') },
         { label: 'Show All Hidden Files', click: sendAction(win, 'show-hidden') },
+        { label: 'Hide and Show Folders…', accelerator: 'CmdOrCtrl+Shift+H', click: sendAction(win, 'hidden-menu') },
         { type: 'separator' },
         { label: 'Tidy Up Board', click: sendAction(win, 'tidy') },
         { label: 'Run Click Test', click: sendAction(win, 'self-test') },

@@ -26,7 +26,20 @@ export interface CanvasSession {
   folders: string[]
   links: Array<[string, string]>
   panels: Record<string, SavedPanel>
+  /** Arranged views to go back to, Alt+1 for the first. */
+  views: SavedView[]
 }
+
+/** Some cards and windows, arranged, and where the view was on them. */
+export interface SavedView {
+  name: string
+  view: { x: number; y: number; zoom: number }
+  /** x, y, width and height, by file. */
+  cards: Record<string, [number, number, number, number]>
+  panels: Record<string, Rect>
+}
+
+export const MOST_VIEWS = 9
 
 export interface SavedPanel {
   open: boolean
@@ -67,7 +80,7 @@ export function readSession(text: string | null): CanvasSession | null {
     return null
   }
   if (!isObject(value) || value.version !== 1) return null
-  const session: CanvasSession = { version: 1, view: null, cards: {}, rules: {}, attached: [], fonts: {}, folders: [], links: [], panels: {} }
+  const session: CanvasSession = { version: 1, view: null, cards: {}, rules: {}, attached: [], fonts: {}, folders: [], links: [], panels: {}, views: [] }
   // Names come from the file, and one could be '__proto__'.
   for (const key of ['cards', 'rules', 'fonts', 'panels'] as const) Object.setPrototypeOf(session[key], null)
 
@@ -105,7 +118,30 @@ export function readSession(text: string | null): CanvasSession | null {
       rect: { x: x as number, y: y as number, width: width as number, height: height as number },
     }
   }
+  for (const item of list(value.views).slice(0, 100)) {
+    const saved = readView(item)
+    if (saved && session.views.length < MOST_VIEWS) session.views.push(saved)
+  }
   return session
+}
+
+function readView(value: unknown): SavedView | null {
+  if (!isObject(value) || typeof value.name !== 'string' || !isObject(value.view)) return null
+  const { x, y, zoom } = value.view
+  if (!isPlace(x) || !isPlace(y) || !within(zoom, 0.01, 4)) return null
+  const saved: SavedView = { name: value.name.slice(0, 60), view: { x: x as number, y: y as number, zoom: zoom as number }, cards: {}, panels: {} }
+  Object.setPrototypeOf(saved.cards, null)
+  Object.setPrototypeOf(saved.panels, null)
+  for (const [path, card] of entries(value.cards)) {
+    const [cx, cy, width, height] = list(card)
+    if (isPlace(cx) && isPlace(cy) && isLength(width) && isLength(height)) saved.cards[path] = [cx as number, cy as number, width as number, height as number]
+  }
+  for (const [id, rect] of entries(value.panels)) {
+    if (!isObject(rect)) continue
+    const { x: px, y: py, width, height } = rect
+    if (isPlace(px) && isPlace(py) && isLength(width) && isLength(height)) saved.panels[id] = { x: px as number, y: py as number, width: width as number, height: height as number }
+  }
+  return Object.keys(saved.cards).length + Object.keys(saved.panels).length > 0 ? saved : null
 }
 
 /** To a hundredth of a pixel: enough to look the same, and shorter. */

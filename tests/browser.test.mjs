@@ -101,12 +101,41 @@ test('chats and the canvas go to the repository and come back on another compute
   assert.equal(fs.readFileSync(path.join(chats('b', rootB), 's1.jsonl'), 'utf8'), line(rootB, 'hello'))
   assert.equal(fs.readFileSync(path.join(chats('b', rootB), 'memory', 'MEMORY.md'), 'utf8'), '- note')
 
-  // Going on with the chat there; it comes back here, longer.
+  // A plan first, which changes nothing.
+  fs.appendFileSync(path.join(chats('b', rootB), 's1.jsonl'), line(rootB, 'b only'))
+  process.env.CLAUDE_CONFIG_DIR = path.join(temp, 'a', 'claude')
+  fs.appendFileSync(path.join(chats('a', rootA), 's1.jsonl'), line(rootA, 'a only'))
+  fs.writeFileSync(path.join(chats('a', rootA), 's2.jsonl'), line(rootA, 'new here'))
+  const plan = await sync.planSync(place('a'), rootA, remote)
+  assert.deepEqual([plan.send, plan.bring, plan.differ, plan.canvas], [['s1.jsonl', 's2.jsonl'], [], [], null])
+  // Only sending brings nothing back.
+  const sent = await sync.applySync(place('a'), rootA, plan, true, me)
+  assert.deepEqual([sent.up, sent.down, sent.verified], [2, 0, true])
+  process.env.CLAUDE_CONFIG_DIR = path.join(temp, 'b', 'claude')
+  const there = await sync.planSync(place('b'), rootB, remote)
+  // Both went on from 'hello': neither copy is cut short, both stay as they are.
+  assert.deepEqual([there.send, there.bring, there.differ], [[], ['s2.jsonl'], ['s1.jsonl']])
+  const before = fs.readFileSync(path.join(chats('b', rootB), 's1.jsonl'), 'utf8')
+  await sync.applySync(place('b'), rootB, there, false, me)
+  assert.equal(fs.readFileSync(path.join(chats('b', rootB), 's1.jsonl'), 'utf8'), before)
+  assert.equal(fs.readFileSync(path.join(chats('b', rootB), 's2.jsonl'), 'utf8'), line(rootB, 'new here'))
+  // Back to where it was, for what follows.
+  fs.writeFileSync(path.join(chats('b', rootB), 's1.jsonl'), line(rootB, 'hello'))
+  fs.rmSync(path.join(chats('b', rootB), 's2.jsonl'))
+  process.env.CLAUDE_CONFIG_DIR = path.join(temp, 'a', 'claude')
+  fs.writeFileSync(path.join(chats('a', rootA), 's1.jsonl'), line(rootA, 'hello'))
+  fs.rmSync(path.join(chats('a', rootA), 's2.jsonl'))
+  git(hub, 'update-ref', 'refs/heads/main', git(hub, 'rev-parse', 'main~1').trim())
+  process.env.CLAUDE_CONFIG_DIR = path.join(temp, 'b', 'claude')
+
+  // Going on with the chat there; it comes back here, longer, and the shorter copy is kept aside.
   fs.appendFileSync(path.join(chats('b', rootB), 's1.jsonl'), line(rootB, 'more'))
   assert.equal((await sync.syncProject(place('b'), rootB, remote, me)).up, 1)
   process.env.CLAUDE_CONFIG_DIR = path.join(temp, 'a', 'claude')
   assert.equal((await sync.syncProject(place('a'), rootA, remote, me)).down, 1)
   assert.equal(fs.readFileSync(path.join(chats('a', rootA), 's1.jsonl'), 'utf8'), line(rootA, 'hello') + line(rootA, 'more'))
+  const backups = fs.readdirSync(sync.backupFolder())
+  assert.equal(fs.readFileSync(path.join(sync.backupFolder(), backups.at(-1), sync.claudeFolderName(rootA), 's1.jsonl'), 'utf8'), line(rootA, 'hello'))
   assert.deepEqual(await sync.syncProject(place('a'), rootA, remote, me), { up: 0, down: 0, skipped: 0, canvas: null })
 
   assert.equal(sync.projectKey('/x/My Project', null), 'local/My_Project')

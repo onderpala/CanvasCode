@@ -42,9 +42,11 @@ folder can come from anyone.
 Text size goes from 0 to 100, with 50 the ordinary size. *View → Font size* sets it for all
 files, and right-clicking files gives them one of their own.
 
-## Browser, lock, and your other computers
+## The web, saved views, and your other computers
 
-*View → Browser* (Ctrl+Shift+O) is a web browser with tabs, apart from the web preview.
+The **Web** window (Ctrl+Shift+B) is your dev server next to the code and a browser with
+tabs in one. The address of a dev server started in a terminal opens in the tab already on
+that site, or in a new one. *Inspect* and the width (full, tablet, phone) work in any tab.
 What plays in it goes on while it is hidden. **Sign-ins** brings over the cookies of a
 Brave, Chrome, Chromium or Edge profile on this computer, so you stay signed in to the
 same sites; passwords are not copied. On Windows, profiles of newer Chrome versions keep
@@ -53,12 +55,19 @@ their cookies in a way only Chrome can read, so those stay behind.
 **Lock** (Ctrl+Shift+K) keeps the view where it is: the wheel then scrolls the page or
 file under the pointer instead of zooming. Locking also arranges what is in view to fill
 it, closing the gaps (*View → Arrange When Locking*); unlocking puts everything back.
+**Views** keeps an arranged view by name, in the folder's `.canvascode/canvas.json`:
+Alt+1 to Alt+9 go to the saved views, locking the canvas, and unlocking puts everything
+back as it was before.
 
 *File → Sync Chats and Canvas with GitHub* keeps Claude Code's chats of the open folder and
 its canvas in a private repository of your account, `canvascode-sync`, which CanvasCode
-makes the first time. On another computer the same command brings them back, into
-Claude Code's `/resume` list there, even when the folder is somewhere else. A repository
-of that name that is public is never written to.
+makes the first time. It goes both ways, and first says what it would send and bring,
+so you can also only send. Nothing is deleted, here or on GitHub. A chat is only ever
+replaced by a longer copy of itself, and the copy it replaces is kept first in
+`~/.claude/canvascode-backups`; a chat that went on differently on two computers is left
+as it is on both. On another computer the same command brings the chats into Claude
+Code's `/resume` list there, even when the folder is somewhere else. A repository of that
+name that is public is never written to.
 
 ## Editors on a zoomable canvas
 
@@ -210,12 +219,19 @@ The window is laid out as an application shell around the canvas:
   eye in the Explorer, or `H` for the selected cards. Hidden files stay in the
   Explorer, dimmed, and keep their place and unsaved edits; clicking one brings
   it back. Files added later to a hidden folder are hidden too. *Show Only This*
-  hides everything else, `Shift+H` shows everything. Reopening a folder starts
-  with nothing hidden but ignored files.
+  hides everything else, `Shift+H` shows everything. The count of hidden files at
+  the top (or `Ctrl+Shift+H`) opens a list of every folder and file: *Show all*
+  first, then a box to tick for each, many at once with Shift or Ctrl, or `H`, `S`
+  and Space from the keyboard.
 - **Automatic ignore** — lock files, generated and minified code, vendored
   libraries, and kinds of files you keep hiding are offered for leaving off the
   canvas, in a line under the Explorer. You decide, or let clear cases go without
-  asking. It is remembered per folder, on this computer only. An ignored file comes
+  asking. Files that may well be of little use are only offered, never left off by
+  themselves: empty `__init__.py` files, an `index.ts`, `mod.rs` or `__init__.py`
+  that only points to other files, type stubs (`.pyi`, `vite-env.d.ts`), migrations,
+  and test data (`fixtures/`, `testdata/`, `__mocks__/`). Folders you have neither
+  opened nor read on the canvas in six visits are offered too, but never more than
+  about a third of the board at once. It is remembered per folder, on this computer only. An ignored file comes
   back when you open it or Claude edits it. *Ask Claude to look* sends the names of
   the files, not what is in them, to your own Claude Code (`src/ignore/`).
 - **Side panels** — panels and docked windows lie over the canvas, so opening,
@@ -236,13 +252,13 @@ The window is laid out as an application shell around the canvas:
   folder, `Ctrl+Shift+T` one more (`electron/shell.ts`). Hiding keeps what runs in
   them; closing one asks first if a command is still running (not on Windows,
   where that cannot be told). Opening another folder ends them.
-- **Web Preview** — the *Preview* button or `Ctrl+Shift+B` shows a web page. The
+- **Web** — the *Web* button or `Ctrl+Shift+B` shows web pages in tabs. The
   address of a dev server started in a terminal, or by Claude, is offered by itself.
   *Inspect* picks an element in the page: its size and styles are shown, and it goes
   along with your messages to Claude until you remove it. Pages run apart from the
   app, without access to it or to your files, and may only be `http(s)`
   (`electron/preview.ts`). Out of view, a page stops drawing.
-- **On the canvas** — Claude Code, terminals and the preview can be attached to the
+- **On the canvas** — Claude Code, terminals and the web window can be attached to the
   screen or put on the canvas next to the files, with the pin in their title bar.
   What runs in a terminal goes on; a web page loads again. Click one to use it:
   until then, the wheel zooms the canvas over it.
@@ -311,9 +327,10 @@ electron/claude.ts        Claude Code process, and the server its hooks report t
 src/claude/               window and session of Claude Code
 electron/shell.ts         a shell for a terminal
 src/terminal/             the terminal itself, also used for Claude Code
-electron/preview.ts       limits on pages in the web preview
-src/preview/              web preview: addresses, window, picking an element
-src/panels/               Claude Code, terminals and preview: on the screen or the canvas
+electron/preview.ts       limits on pages in the web window
+src/browser/              the web window: tabs, sign-ins
+src/preview/              dev server addresses, picking an element
+src/panels/               Claude Code, terminals and the web window: on the screen or the canvas
 src/canvas/fitSize.ts     card size for a file
 electron/git.ts           git commands
 electron/github.ts        GitHub sign-in and repositories

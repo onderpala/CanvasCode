@@ -3294,3 +3294,251 @@ form.git__branch {
     padding: 4px 5px;
   }
 }
+
+.browser__servers {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.browser .preview__page :is(.preview__problem) {
+  z-index: 1;
+}
+
+/* What is hidden, from the count in the toolbar. */
+.hidden-menu {
+  position: fixed;
+  z-index: 200;
+  width: min(400px, calc(100vw - 16px));
+  max-height: min(560px, calc(100vh - 80px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
+  font-size: 12px;
+}
+
+.hidden-menu__top,
+.hidden-menu__bottom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hidden-menu__note,
+.hidden-menu__keys {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.hidden-menu__keys {
+  margin-left: auto;
+  text-align: right;
+}
+
+.hidden-menu__filter {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  padding: 5px 8px;
+}
+
+.hidden-menu__filter:focus {
+  outline: none;
+  border-color: var(--accent-soft-border);
+}
+
+.hidden-menu__list {
+  flex: 1;
+  min-height: 80px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--surface);
+  padding: 3px 0;
+  outline: none;
+}
+
+.hidden-menu__row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px 1px 6px;
+  height: 24px;
+  cursor: default;
+  user-select: none;
+}
+
+.hidden-menu__row.is-picked {
+  background: var(--accent-soft);
+}
+
+.hidden-menu__list:focus .hidden-menu__row.is-cursor,
+.hidden-menu:focus-within .hidden-menu__row.is-cursor {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.hidden-menu__row:hover {
+  background: color-mix(in srgb, var(--accent-soft) 60%, transparent);
+}
+
+.hidden-menu__row.is-hidden .hidden-menu__name {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--muted) 50%, transparent);
+}
+
+.hidden-menu__twist {
+  width: 14px;
+  flex: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.hidden-menu__row input {
+  margin: 0;
+  flex: none;
+}
+
+.hidden-menu__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hidden-menu__name.is-folder {
+  font-weight: 600;
+}
+
+.hidden-menu__count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+
+.hidden-menu__row.is-some .hidden-menu__count {
+  color: var(--warn);
+}
+
+.hidden-menu__none {
+  color: var(--muted);
+  padding: 8px;
+  margin: 0;
+}
+
+.views-menu {
+  width: min(380px, calc(100vw - 16px));
+}
+
+.views-menu__empty {
+  margin: 0;
+  padding: 4px 2px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.views-menu__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: auto;
+}
+
+.views-menu__row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.views-menu__row > input {
+  flex: 1;
+}
+
+.views-menu__go {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.views-menu__go:hover,
+.views-menu__go:focus-visible {
+  background: var(--accent-soft);
+  outline: none;
+}
+
+.views-menu__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.views-menu__size {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.views-menu__go kbd {
+  font: inherit;
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.views-menu__tools {
+  display: flex;
+  opacity: 0.35;
+}
+
+.views-menu__row:hover .views-menu__tools,
+.views-menu__tools:focus-within {
+  opacity: 1;
+}
+
+.views-menu__tools button {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.views-menu__tools button:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.views-menu__tools button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}

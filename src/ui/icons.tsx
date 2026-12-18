@@ -89,3 +89,11 @@ export const EyeOffIcon = () => (
     <path d="M2.5 13.5 13.5 2.5" />
   </Icon>
 )
+
+/** Saved views: frames stacked. */
+export const ViewsIcon = () => (
+  <Icon>
+    <rect x="2" y="5.5" width="9.5" height="7.5" rx="1" />
+    <path d="M4.5 3h8.5a1 1 0 0 1 1 1v7" />
+  </Icon>
+)
